@@ -7,6 +7,26 @@ import type { FlowSessionContext } from './flow-session.runner.js';
 import { FlowLibraryService, resolveSafeDownloadDir } from './flow-library.service.js';
 import { FlowProjectService } from './flow-project.service.js';
 
+export interface AttachIngredientsOptions {
+  filePaths?: string[];
+  assetIndex?: number;
+  assetQuery?: string;
+  acceptRightsDialog?: boolean;
+}
+
+export interface AttachIngredientsResult {
+  attachedFiles: string[];
+  attachedLibraryAsset?: {
+    method: 'card_menu_add_to_prompt' | 'ingredient_modal_add_to_prompt';
+    assetIndex?: number;
+    assetQuery?: string;
+    selectedLabel?: string;
+  };
+  attachedAt: string;
+  rightsDialogDetected: boolean;
+  rightsDialogAccepted: boolean;
+}
+
 export class FlowGenerationService {
   private readonly library: FlowLibraryService;
   private readonly projects = new FlowProjectService();
@@ -18,67 +38,190 @@ export class FlowGenerationService {
     this.library = new FlowLibraryService(safety.pacer);
   }
 
-  public async attachIngredients(
+  private async clickCardMoreOptions(ctx: FlowSessionContext, assetIndex: number): Promise<void> {
+    const btnRectRes = await ctx.cdp.send<{
+      result?: { value?: { found: boolean; x?: number; y?: number; width?: number; height?: number } };
+    }>('Runtime.evaluate', {
+      expression: `((idx) => {
+        const imgs = Array.from(document.querySelectorAll('main img')).filter(
+          img => (img.naturalWidth || 0) >= 256 || (img.width || 0) >= 120
+        );
+        const img = imgs[idx];
+        if (!img || !img.parentElement) return { found: false };
+        img.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const moreBtn = Array.from(img.parentElement.querySelectorAll('button')).find(b => {
+          const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+          return aria.includes('más opciones') || aria.includes('more options');
+        });
+        if (!moreBtn) return { found: false };
+        const r = moreBtn.getBoundingClientRect();
+        return { found: true, x: r.x, y: r.y, width: Math.max(1, r.width), height: Math.max(1, r.height) };
+      })(${assetIndex})`,
+      returnByValue: true,
+    });
+
+    const rect = btnRectRes.result?.value;
+    if (!rect?.found || rect.x === undefined || rect.y === undefined) {
+      throw new SelectorNotFoundError(`Could not locate 'Más opciones' button for library asset #${assetIndex}`);
+    }
+
+    const point = this.safety.pacer.jitterPointInBox({
+      x: rect.x,
+      y: rect.y,
+      width: rect.width ?? 10,
+      height: rect.height ?? 10,
+    });
+    const pressMs = this.safety.pacer.samplePressDurationMs();
+    await ctx.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await ctx.cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: point.x,
+      y: point.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    if (pressMs > 0) {
+      await new Promise((r) => setTimeout(r, pressMs));
+    }
+    await ctx.cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: point.x,
+      y: point.y,
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+
+  private async attachExistingLibraryAsset(
     ctx: FlowSessionContext,
-    filePaths: string[],
-    acceptRightsDialog = true,
+    opts: { assetIndex?: number; assetQuery?: string },
   ): Promise<{
-    attachedFiles: string[];
-    attachedAt: string;
-    rightsDialogDetected: boolean;
-    rightsDialogAccepted: boolean;
+    method: 'card_menu_add_to_prompt' | 'ingredient_modal_add_to_prompt';
+    assetIndex?: number;
+    assetQuery?: string;
+    selectedLabel?: string;
   }> {
+    const addToPromptMenuNames = ctx.selectors.controls.addToPromptMenuItem?.names ?? [
+      'Añadir a la petición',
+      'Añadir a petición',
+      'Add to prompt',
+    ];
+    const addToPromptModalNames = ctx.selectors.controls.addToPromptModalButton?.names ?? [
+      'Añadir a petición',
+      'Añadir a la petición',
+      'Add to prompt',
+    ];
+
+    // Route 1: Direct card "Más opciones" (⋮) -> "Añadir a la petición" when assetIndex is provided without assetQuery
+    if (opts.assetIndex !== undefined && !opts.assetQuery) {
+      try {
+        await ctx.ax.dismissOverlaysIfAny();
+        await this.clickCardMoreOptions(ctx, opts.assetIndex);
+        await this.safety.pacer.pauseBetweenActions(450, 900);
+
+        const deadline = Date.now() + (this.config.isTestEnv ? 300 : 3500);
+        let addMenuItem = null;
+        while (Date.now() < deadline) {
+          addMenuItem = await ctx.ax.findByAnyRoleAndNames(['menuitem', 'button'], addToPromptMenuNames);
+          if (addMenuItem) break;
+          await new Promise((r) => setTimeout(r, this.config.isTestEnv ? 25 : 200));
+        }
+
+        if (addMenuItem) {
+          await ctx.ax.clickNode(addMenuItem);
+          await this.safety.pacer.pauseBetweenActions(600, 1200);
+          return {
+            method: 'card_menu_add_to_prompt',
+            assetIndex: opts.assetIndex,
+          };
+        }
+      } catch {
+        // Fall through to Route 2 (Ingredient modal picker)
+        try {
+          await ctx.ax.dismissOverlaysIfAny();
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    // Route 2: "+" ("Añadir ingredientes") modal -> select resource option -> "Añadir a petición"
     const addBtnSel = ctx.selectors.controls.addIngredientsButton;
     if (!addBtnSel) {
       throw new SelectorNotFoundError('Missing addIngredientsButton in selectors.json');
     }
 
-    const uploadFragments =
-      ctx.selectors.controls.uploadIngredientOption?.names ?? [
-        'subir',
-        'cargar',
-        'desde el dispositivo',
-        'upload',
-        'from device',
-      ];
-
     await ctx.ax.dismissOverlaysIfAny();
+    await ctx.ax.clickControl(addBtnSel, 6000);
+    await this.safety.pacer.pauseBetweenActions(450, 900);
 
-    const bridge = new FileChooserBridge(ctx.cdp);
-    let attachedFiles: string[];
     try {
-      try {
-        attachedFiles = await bridge.uploadViaTrigger(async () => {
-          await ctx.ax.clickControl(addBtnSel, 6000);
-          await this.safety.pacer.pauseBetweenActions(400, 900);
-          const uploadItem = await ctx.ax.findByAnyRoleAndNames(
-            ['menuitem', 'button', 'option'],
-            uploadFragments,
-          );
-          if (uploadItem) {
-            await ctx.ax.clickNode(uploadItem);
-          }
-        }, filePaths, 6000);
-      } catch (primaryErr) {
-        const mediaMenuSel = ctx.selectors.controls.addMediaMenuButton;
-        if (!mediaMenuSel) throw primaryErr;
-
-        // Cleanly dismiss any open ingredient popover before trying the top-bar Add Media menu fallback
-        await ctx.ax.dismissOverlaysIfAny();
-        attachedFiles = await bridge.uploadViaTrigger(async () => {
-          await ctx.ax.clickControl(mediaMenuSel, 5000);
-          await this.safety.pacer.pauseBetweenActions(400, 900);
-          const uploadItem = await ctx.ax.findByAnyRoleAndNames(
-            ['menuitem', 'button', 'option'],
-            uploadFragments,
-          );
-          if (uploadItem) {
-            await ctx.ax.clickNode(uploadItem);
-          }
-        }, filePaths, 6000);
+      const deadline = Date.now() + (this.config.isTestEnv ? 400 : 4500);
+      let options: Awaited<ReturnType<typeof ctx.ax.getAXNodes>> = [];
+      while (Date.now() < deadline) {
+        const nodes = await ctx.ax.getAXNodes();
+        options = nodes.filter((n) => n.role === 'option' && n.name.length > 0);
+        if (options.length > 0) break;
+        await new Promise((r) => setTimeout(r, this.config.isTestEnv ? 25 : 250));
       }
+
+      if (options.length === 0) {
+        throw new SelectorNotFoundError('No resource options found in Google Flow ingredient picker modal');
+      }
+
+      let chosen = options[0]!;
+      if (opts.assetQuery) {
+        const needle = opts.assetQuery.toLowerCase().trim();
+        const matched = options.find(
+          (o) => o.name.toLowerCase().includes(needle) || o.description.toLowerCase().includes(needle),
+        );
+        if (!matched) {
+          throw new SelectorNotFoundError(`No library asset matching '${opts.assetQuery}' found in ingredient modal`);
+        }
+        chosen = matched;
+      } else if (opts.assetIndex !== undefined) {
+        const byIdx = options[opts.assetIndex];
+        if (!byIdx) {
+          throw new SelectorNotFoundError(
+            `Library asset index #${opts.assetIndex} out of range (found ${options.length} option(s) in ingredient modal)`,
+          );
+        }
+        chosen = byIdx;
+      }
+
+      await ctx.ax.clickNode(chosen);
+      await this.safety.pacer.pauseBetweenActions(350, 750);
+
+      // In newer Flow builds, clicking the resource option immediately attaches the ingredient and closes the modal.
+      const btnDeadline = Date.now() + (this.config.isTestEnv ? 300 : 3500);
+      let confirmBtn = null;
+      let attachedDirectly = false;
+      while (Date.now() < btnDeadline) {
+        confirmBtn = await ctx.ax.findByAnyRoleAndNames(['button'], addToPromptModalNames);
+        if (confirmBtn && !confirmBtn.disabled) break;
+        const ingredientChip = await ctx.ax.findByAnyRoleAndNames(['button'], ['Ingrediente', 'Ingredient']);
+        if (ingredientChip) {
+          attachedDirectly = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, this.config.isTestEnv ? 25 : 200));
+      }
+
+      if (!attachedDirectly) {
+        if (!confirmBtn) {
+          throw new SelectorNotFoundError("Could not find 'Añadir a petición' / 'Add to prompt' button in ingredient modal");
+        }
+        await ctx.ax.clickNode(confirmBtn);
+        await this.safety.pacer.pauseBetweenActions(600, 1200);
+      }
+
+      return {
+        method: 'ingredient_modal_add_to_prompt',
+        assetIndex: opts.assetIndex,
+        assetQuery: opts.assetQuery,
+        selectedLabel: chosen.name,
+      };
     } catch (err) {
-      // Always dismiss any lingering overlay so subsequent flow_generate calls are never blocked
       try {
         await ctx.ax.dismissOverlaysIfAny();
       } catch {
@@ -86,14 +229,103 @@ export class FlowGenerationService {
       }
       throw err;
     }
+  }
 
-    await this.safety.pacer.pauseBetweenActions(900, 1600);
+  public async attachIngredients(
+    ctx: FlowSessionContext,
+    input: string[] | AttachIngredientsOptions,
+    acceptRightsDialogArg = true,
+  ): Promise<AttachIngredientsResult> {
+    const opts: AttachIngredientsOptions = Array.isArray(input)
+      ? { filePaths: input, acceptRightsDialog: acceptRightsDialogArg }
+      : input;
+    const acceptRightsDialog = opts.acceptRightsDialog ?? acceptRightsDialogArg;
+
+    let attachedLibraryAsset: AttachIngredientsResult['attachedLibraryAsset'];
+    let attachedFiles: string[] = [];
+
+    if (opts.assetIndex !== undefined || opts.assetQuery) {
+      attachedLibraryAsset = await this.attachExistingLibraryAsset(ctx, {
+        assetIndex: opts.assetIndex,
+        assetQuery: opts.assetQuery,
+      });
+    }
+
+    if (opts.filePaths && opts.filePaths.length > 0) {
+      const addBtnSel = ctx.selectors.controls.addIngredientsButton;
+      if (!addBtnSel) {
+        throw new SelectorNotFoundError('Missing addIngredientsButton in selectors.json');
+      }
+
+      const uploadFragments =
+        ctx.selectors.controls.uploadIngredientOption?.names ?? [
+          'subir archivo multimedia',
+          'subir archivo',
+          'subir',
+          'cargar',
+          'desde el dispositivo',
+          'upload media',
+          'upload file',
+          'upload',
+          'from device',
+        ];
+
+      const waitForUploadTrigger = async (timeoutMs: number) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const item = await ctx.ax.findByAnyRoleAndNames(['menuitem', 'button', 'option'], uploadFragments);
+          if (item) return item;
+          await new Promise((r) => setTimeout(r, this.config.isTestEnv ? 25 : 200));
+        }
+        return null;
+      };
+
+      await ctx.ax.dismissOverlaysIfAny();
+
+      const bridge = new FileChooserBridge(ctx.cdp);
+      try {
+        try {
+          attachedFiles = await bridge.uploadViaTrigger(async () => {
+            await ctx.ax.clickControl(addBtnSel, 6000);
+            await this.safety.pacer.pauseBetweenActions(400, 900);
+            const uploadItem = await waitForUploadTrigger(this.config.isTestEnv ? 200 : 4000);
+            if (uploadItem) {
+              await ctx.ax.clickNode(uploadItem);
+            }
+          }, opts.filePaths, 8000);
+        } catch (primaryErr) {
+          const mediaMenuSel = ctx.selectors.controls.addMediaMenuButton;
+          if (!mediaMenuSel) throw primaryErr;
+
+          // Cleanly dismiss any open ingredient popover before trying the top-bar Add Media menu fallback
+          await ctx.ax.dismissOverlaysIfAny();
+          attachedFiles = await bridge.uploadViaTrigger(async () => {
+            await ctx.ax.clickControl(mediaMenuSel, 5000);
+            await this.safety.pacer.pauseBetweenActions(400, 900);
+            const uploadItem = await waitForUploadTrigger(this.config.isTestEnv ? 200 : 4000);
+            if (uploadItem) {
+              await ctx.ax.clickNode(uploadItem);
+            }
+          }, opts.filePaths, 8000);
+        }
+      } catch (err) {
+        // Always dismiss any lingering overlay so subsequent flow_generate calls are never blocked
+        try {
+          await ctx.ax.dismissOverlaysIfAny();
+        } catch {
+          // Non-fatal cleanup
+        }
+        throw err;
+      }
+
+      await this.safety.pacer.pauseBetweenActions(900, 1600);
+    }
 
     // Check for first-time Google Flow image rights confirmation dialog ("Derechos para usar esta imagen")
     let rightsDialogDetected = false;
     let rightsDialogAccepted = false;
     const acceptSel = ctx.selectors.controls.imageRightsAcceptButton;
-    if (acceptSel) {
+    if (acceptSel && attachedFiles.length > 0) {
       const deadline = Date.now() + 2500;
       while (Date.now() < deadline) {
         const acceptBtn = await ctx.ax.findOne(acceptSel);
@@ -112,6 +344,7 @@ export class FlowGenerationService {
 
     return {
       attachedFiles,
+      ...(attachedLibraryAsset ? { attachedLibraryAsset } : {}),
       attachedAt: new Date().toISOString(),
       rightsDialogDetected,
       rightsDialogAccepted,

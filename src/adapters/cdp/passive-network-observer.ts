@@ -15,11 +15,21 @@ export interface ObservedImageAsset {
   observedAt: number;
 }
 
+const DEFAULT_RPC_ERROR_SIGNALS = [
+  'PUBLIC_ERROR_UNUSUAL_ACTIVITY',
+  'RESOURCE_EXHAUSTED',
+  'PERMISSION_DENIED',
+  'RECAPTCHA_FAILED',
+  'RATE_LIMIT_EXCEEDED',
+];
+
 export class PassiveNetworkObserver {
   private unsubResponse: (() => void) | null = null;
+  private unsubLoadingFinished: (() => void) | null = null;
   private unsubRequest: (() => void) | null = null;
   private unsubFrameNav: (() => void) | null = null;
   private readonly observedImages: ObservedImageAsset[] = [];
+  private readonly pendingRpcRequests = new Map<string, string>();
   private lastApiMutationAt: number | null = null;
 
   constructor(
@@ -28,6 +38,20 @@ export class PassiveNetworkObserver {
     private readonly selectors: FlowSelectorsConfig,
   ) {}
 
+  private isWatchedOrigin(url: string): boolean {
+    const watchedOrigins =
+      Array.isArray(this.selectors.apiOrigins) && this.selectors.apiOrigins.length > 0
+        ? this.selectors.apiOrigins
+        : [this.selectors.origin];
+    return watchedOrigins.some((origin) => url.startsWith(origin));
+  }
+
+  private getRpcErrorSignals(): string[] {
+    return Array.isArray(this.selectors.rpcErrorSignals) && this.selectors.rpcErrorSignals.length > 0
+      ? this.selectors.rpcErrorSignals
+      : DEFAULT_RPC_ERROR_SIGNALS;
+  }
+
   public async start(): Promise<void> {
     await this.cdp.send('Network.enable');
     await this.cdp.send('Page.enable');
@@ -35,11 +59,7 @@ export class PassiveNetworkObserver {
     this.unsubRequest = this.cdp.on('Network.requestWillBeSent', (params) => {
       const request = params.request as { url?: string; method?: string } | undefined;
       if (!request?.url || String(request.method ?? '').toUpperCase() !== 'POST') return;
-      const watchedOrigins =
-        Array.isArray(this.selectors.apiOrigins) && this.selectors.apiOrigins.length > 0
-          ? this.selectors.apiOrigins
-          : [this.selectors.origin];
-      if (watchedOrigins.some((origin) => request.url!.startsWith(origin))) {
+      if (this.isWatchedOrigin(request.url)) {
         this.lastApiMutationAt = Date.now();
       }
     });
@@ -54,18 +74,29 @@ export class PassiveNetworkObserver {
       const url = response.url;
       const status = Number(response.status ?? 0);
       const mimeType = String(response.mimeType ?? '');
-      const watchedOrigins =
-        Array.isArray(this.selectors.apiOrigins) && this.selectors.apiOrigins.length > 0
-          ? this.selectors.apiOrigins
-          : [this.selectors.origin];
+      const watched = this.isWatchedOrigin(url);
 
       // 1. Rate-limit or block detection on Flow & Google Labs API origins
-      if (watchedOrigins.some((origin) => url.startsWith(origin)) && (status === 429 || status === 403)) {
+      if (watched && (status === 429 || status === 403)) {
         this.safety.tripCircuitBreaker(
           `HTTP ${status} detected on Google Flow endpoint (${url.slice(0, 120)})`,
           `HTTP_${status}`,
         );
         return;
+      }
+
+      // 1b. Track batchexecute / API RPC responses for passive gRPC error inspection on loadingFinished
+      if (
+        watched &&
+        status === 200 &&
+        requestId &&
+        (url.includes('/batchexecute') || url.includes('aisandbox-pa.googleapis.com'))
+      ) {
+        if (this.pendingRpcRequests.size >= 50) {
+          const oldestKey = this.pendingRpcRequests.keys().next().value;
+          if (oldestKey) this.pendingRpcRequests.delete(oldestKey);
+        }
+        this.pendingRpcRequests.set(requestId, url);
       }
 
       // 2. Auth redirect detection
@@ -94,6 +125,16 @@ export class PassiveNetworkObserver {
       }
     });
 
+    // Passively inspect completed batchexecute / API RPC bodies for HTTP-200 gRPC blocks (e.g., PUBLIC_ERROR_UNUSUAL_ACTIVITY)
+    this.unsubLoadingFinished = this.cdp.on('Network.loadingFinished', (params) => {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : null;
+      if (!requestId || !this.pendingRpcRequests.has(requestId)) return;
+      const url = this.pendingRpcRequests.get(requestId)!;
+      this.pendingRpcRequests.delete(requestId);
+
+      void this.inspectRpcResponseBody(requestId, url);
+    });
+
     this.unsubFrameNav = this.cdp.on('Page.frameNavigated', (params) => {
       const frame = params.frame as { url?: string; parentId?: string } | undefined;
       if (!frame?.url || frame.parentId) return;
@@ -106,6 +147,32 @@ export class PassiveNetworkObserver {
         }
       }
     });
+  }
+
+  private async inspectRpcResponseBody(requestId: string, url: string): Promise<void> {
+    try {
+      const bodyRes = await this.cdp.send<{ body?: string; base64Encoded?: boolean }>(
+        'Network.getResponseBody',
+        { requestId },
+        5000,
+      );
+      if (!bodyRes.body) return;
+      const text = bodyRes.base64Encoded
+        ? Buffer.from(bodyRes.body, 'base64').toString('utf8')
+        : bodyRes.body;
+      const upper = text.toUpperCase();
+      for (const token of this.getRpcErrorSignals()) {
+        if (upper.includes(token.toUpperCase())) {
+          this.safety.tripCircuitBreaker(
+            `Google Flow RPC block signal "${token}" detected in HTTP 200 response (${url.slice(0, 120)})`,
+            `RPC_ERROR:${token}`,
+          );
+          return;
+        }
+      }
+    } catch {
+      // Non-fatal: body may be evicted or connection already closed
+    }
   }
 
   public inspectDomTextForBlockSignals(visibleText: string): boolean {
@@ -143,9 +210,12 @@ export class PassiveNetworkObserver {
   public stop(): void {
     this.unsubRequest?.();
     this.unsubResponse?.();
+    this.unsubLoadingFinished?.();
     this.unsubFrameNav?.();
     this.unsubRequest = null;
     this.unsubResponse = null;
+    this.unsubLoadingFinished = null;
     this.unsubFrameNav = null;
+    this.pendingRpcRequests.clear();
   }
 }

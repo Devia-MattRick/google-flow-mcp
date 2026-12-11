@@ -13,6 +13,7 @@ export interface FlowSelectorsConfig {
   apiOrigins?: string[];
   authRedirectHosts: string[];
   limitOrBlockPhrases: string[];
+  rpcErrorSignals?: string[];
   controls: Record<string, ControlSelector>;
 }
 

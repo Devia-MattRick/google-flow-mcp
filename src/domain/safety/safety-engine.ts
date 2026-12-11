@@ -55,6 +55,32 @@ export function sorensenDiceSimilarity(a: string, b: string): number {
   return (2 * intersection) / (normA.length - 1 + (normB.length - 1));
 }
 
+/**
+ * Extracts an explicit slide/scene marker (e.g. "slide 01", "diapositiva 2", "01 / 06")
+ * so multi-slide carousels sharing style boilerplate are not falsely blocked as spam loops.
+ */
+export function extractSlideMarker(prompt: string): string | null {
+  const norm = normalizePrompt(prompt);
+  const slideMatch = norm.match(/\b(?:slide|diapositiva|escena|scene|frame)\s*#?\s*0*(\d{1,2})\b/i);
+  if (slideMatch?.[1]) {
+    return `slide:${Number.parseInt(slideMatch[1], 10)}`;
+  }
+  const pageMatch = norm.match(/\b0*(\d{1,2})\s*\/\s*0*(\d{1,2})\b/);
+  if (pageMatch?.[1] && pageMatch?.[2]) {
+    return `page:${Number.parseInt(pageMatch[1], 10)}/${Number.parseInt(pageMatch[2], 10)}`;
+  }
+  return null;
+}
+
+export function resolveDedupThreshold(promptA: string, promptB: string): number {
+  const markerA = extractSlideMarker(promptA);
+  const markerB = extractSlideMarker(promptB);
+  if (markerA && markerB && markerA !== markerB) {
+    return 0.96;
+  }
+  return 0.85;
+}
+
 export interface MutationExecutionHelpers {
   markGenerationDispatched: (projectId?: string | null) => void;
 }
@@ -64,6 +90,8 @@ export interface MutationGateOptions {
   actionSummary: string;
   args: Record<string, unknown> & MutationAuthArgs;
   isGeneration?: boolean;
+  isUpscale?: boolean;
+  upscaleMeta?: { assetIndex?: number | null; resolution?: string };
   promptForDedup?: string;
   allowWhenCircuitOpen?: boolean;
   traceparent?: string | null;
@@ -114,16 +142,38 @@ export class SafetyEngine {
     return state;
   }
 
+  public getUpscaleQuotaSnapshot(nowMs = Date.now()): {
+    hourlyUsed: number;
+    hourlyLimit: number;
+    hourlyRemaining: number;
+    lastUpscaleAt: number | null;
+  } {
+    const hourAgo = nowMs - 60 * 60 * 1000;
+    const hourlyUsed = this.store.countUpscalesSince(hourAgo);
+    const hourlyLimit = this.config.hourlyUpscaleLimit ?? 10;
+    return {
+      hourlyUsed,
+      hourlyLimit,
+      hourlyRemaining: Math.max(0, hourlyLimit - hourlyUsed),
+      lastUpscaleAt: this.store.getLastUpscaleAt(),
+    };
+  }
+
   public getSafetyStatus(): Record<string, unknown> {
     return {
       liveMutationsEnabled: this.config.liveMutationsEnabled,
       passphraseConfigured: isPassphraseConfigured(this.config.actionConfirmationPassphrase),
       quota: this.getQuotaSnapshot(),
+      upscaleQuota: this.getUpscaleQuotaSnapshot(),
       circuitBreaker: this.getCircuitBreakerState(),
       auditChain: this.store.verifyAuditChain(),
       cooldownRangeMs: {
         min: this.config.minCooldownMs,
         max: this.config.maxCooldownMs,
+      },
+      upscaleCooldownRangeMs: {
+        min: this.config.minUpscaleCooldownMs ?? 18_000,
+        max: this.config.maxUpscaleCooldownMs ?? 38_000,
       },
       recentAudit: this.store.getRecentAudit(10),
     };
@@ -168,13 +218,24 @@ export class SafetyEngine {
       const recent = this.store.getRecentPrompts(fifteenMinAgo);
       for (const item of recent) {
         const similarity = sorensenDiceSimilarity(promptForDedup, item.promptNorm);
-        if (similarity >= 0.85) {
+        const threshold = resolveDedupThreshold(promptForDedup, item.promptNorm);
+        if (similarity >= threshold) {
           throw new DuplicatePromptError(
-            `Prompt blocked by anti-spam deduplication (${Math.round(similarity * 100)}% similar to a prompt sent in the last 15 minutes).`,
-            { similarity },
+            `Prompt blocked by anti-spam deduplication (${Math.round(similarity * 100)}% similar to a prompt sent in the last 15 minutes; threshold ${Math.round(threshold * 100)}%).`,
+            { similarity, threshold },
           );
         }
       }
+    }
+  }
+
+  private assertUpscaleQuota(nowMs = Date.now()): void {
+    const upscaleQuota = this.getUpscaleQuotaSnapshot(nowMs);
+    if (upscaleQuota.hourlyRemaining <= 0) {
+      throw new QuotaExceededError(
+        `Hourly upscale quota reached (${upscaleQuota.hourlyUsed}/${upscaleQuota.hourlyLimit}). Space out 2K/4K downloads individually to avoid reCAPTCHA blocks.`,
+        { upscaleQuota },
+      );
     }
   }
 
@@ -190,7 +251,12 @@ export class SafetyEngine {
     return next;
   }
 
-  private checkEligibility(isGeneration?: boolean, promptForDedup?: string, nowMs = Date.now()): {
+  private checkEligibility(
+    isGeneration?: boolean,
+    promptForDedup?: string,
+    isUpscale?: boolean,
+    nowMs = Date.now(),
+  ): {
     allowed: boolean;
     warnings: string[];
   } {
@@ -211,20 +277,37 @@ export class SafetyEngine {
         const recent = this.store.getRecentPrompts(fifteenMinAgo);
         for (const item of recent) {
           const similarity = sorensenDiceSimilarity(promptForDedup, item.promptNorm);
-          if (similarity >= 0.85) {
+          const threshold = resolveDedupThreshold(promptForDedup, item.promptNorm);
+          if (similarity >= threshold) {
             warnings.push(
-              `Prompt would be blocked by anti-spam deduplication (${Math.round(similarity * 100)}% similar to a recent prompt).`,
+              `Prompt would be blocked by anti-spam deduplication (${Math.round(similarity * 100)}% similar to a recent prompt; threshold ${Math.round(threshold * 100)}%).`,
             );
             break;
           }
         }
       }
     }
+    if (isUpscale) {
+      const upscaleQuota = this.getUpscaleQuotaSnapshot(nowMs);
+      if (upscaleQuota.hourlyRemaining <= 0) {
+        warnings.push(`Hourly upscale quota reached (${upscaleQuota.hourlyUsed}/${upscaleQuota.hourlyLimit}).`);
+      }
+    }
     return { allowed: warnings.length === 0, warnings };
   }
 
   public async runMutation(options: MutationGateOptions): Promise<Record<string, unknown>> {
-    const { toolName, actionSummary, args, isGeneration, promptForDedup, allowWhenCircuitOpen, traceparent } = options;
+    const {
+      toolName,
+      actionSummary,
+      args,
+      isGeneration,
+      isUpscale,
+      upscaleMeta,
+      promptForDedup,
+      allowWhenCircuitOpen,
+      traceparent,
+    } = options;
     const ahash = this.mrtr.calculateArgsHash(args);
 
     // 1. Circuit breaker check
@@ -255,7 +338,7 @@ export class SafetyEngine {
     // 2. Preview phase (confirm !== true)
     if (args.confirm !== true) {
       const mrtrState = this.mrtr.createRequestState(toolName, args, this.config.mrtrHmacSecret);
-      const eligibility = this.checkEligibility(isGeneration, promptForDedup);
+      const eligibility = this.checkEligibility(isGeneration, promptForDedup, isUpscale);
       this.store.appendAudit(
         toolName,
         'preview',
@@ -312,6 +395,9 @@ export class SafetyEngine {
       if (isGeneration) {
         this.assertQuotaAndDedup(promptForDedup);
       }
+      if (isUpscale) {
+        this.assertUpscaleQuota();
+      }
 
       // Periodically purge nonces older than 24h to prevent unbounded SQLite growth
       this.store.purgeExpiredNonces(Date.now() - 24 * 60 * 60 * 1000);
@@ -356,12 +442,19 @@ export class SafetyEngine {
         };
       }
 
-      // 5. Biomimetic cooldown before live generation
+      // 5. Biomimetic cooldown before live generation or server-side upscale
       if (isGeneration) {
         await this.pacer.waitCooldownIfNeeded(
           this.store.getLastGenerationAt(),
           this.config.minCooldownMs,
           this.config.maxCooldownMs,
+        );
+      }
+      if (isUpscale) {
+        await this.pacer.waitCooldownIfNeeded(
+          this.store.getLastUpscaleAt(),
+          this.config.minUpscaleCooldownMs ?? 18_000,
+          this.config.maxUpscaleCooldownMs ?? 38_000,
         );
       }
 
@@ -398,6 +491,13 @@ export class SafetyEngine {
               status: result.waited === false ? 'dispatched' : 'completed',
             });
           }
+        }
+
+        if (isUpscale) {
+          this.store.recordUpscale({
+            assetIndex: upscaleMeta?.assetIndex ?? null,
+            resolution: upscaleMeta?.resolution ?? '2K',
+          });
         }
 
         const enrichedResult = generationRecordId ? { generationId: generationRecordId, ...result } : result;

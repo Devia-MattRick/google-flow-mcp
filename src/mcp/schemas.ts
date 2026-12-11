@@ -84,7 +84,24 @@ export const ConfigureInputSchema = z
 
 export const IngredientAttachInputSchema = z
   .object({
-    filePaths: z.array(z.string().min(1)).min(1).max(4),
+    filePaths: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(4)
+      .optional()
+      .describe('Local reference image paths (.png/.jpg/.webp) to upload as Ingredients via pure CDP FileChooser.'),
+    assetIndex: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Zero-based index of an existing asset in the active Google Flow project library to attach via "Añadir a la petición" / "Add to prompt".'),
+    assetQuery: z
+      .string()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe('Optional substring to match an existing library asset inside the "+ Añadir ingredientes" picker modal.'),
     acceptRightsDialog: z
       .boolean()
       .optional()
@@ -107,12 +124,23 @@ export const GenerateInputSchema = z
 
 export const AssetDownloadInputSchema = z
   .object({
-    assetIndex: z.number().int().min(0),
+    assetIndex: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Zero-based index of the asset in the active Google Flow project library.'),
+    assetQuery: z
+      .string()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe('Optional substring to match a library asset by its semantic label (safer than assetIndex when new assets shift positions).'),
     resolution: z
       .enum(['original', '1K', '2K', '4K'])
       .optional()
       .default('original')
-      .describe('Download resolution: "original" (instant CDP/fetch) or "1K"/"2K"/"4K" (native Flow upscale download).'),
+      .describe('Download resolution: "original" (instant CDP/fetch) or "1K"/"2K"/"4K" (native Flow upscale download with biomimetic cooldown).'),
     downloadDir: z.string().optional(),
     fileNamePrefix: z.string().max(80).optional(),
     ...mutationAuthFields,
@@ -174,9 +202,18 @@ export const SafetyStatusOutputSchema = z.object({
   liveMutationsEnabled: z.boolean(),
   passphraseConfigured: z.boolean(),
   quota: QuotaSnapshotSchema,
+  upscaleQuota: z
+    .object({
+      hourlyUsed: z.number(),
+      hourlyLimit: z.number(),
+      hourlyRemaining: z.number(),
+      lastUpscaleAt: z.number().nullable(),
+    })
+    .optional(),
   circuitBreaker: CircuitBreakerSchema,
   auditChain: AuditChainSchema,
   cooldownRangeMs: z.object({ min: z.number(), max: z.number() }),
+  upscaleCooldownRangeMs: z.object({ min: z.number(), max: z.number() }).optional(),
   recentAudit: z.array(z.record(z.string(), z.unknown())),
 });
 

@@ -6,6 +6,22 @@ import type { FlowSessionContext } from './flow-session.runner.js';
 export class FlowConfigService {
   constructor(private readonly pacer: BiomimeticPacer) {}
 
+  private async isSettingsPopoverOpen(ctx: FlowSessionContext): Promise<boolean> {
+    const c = ctx.selectors.controls;
+    const probeSelectors = [
+      c.aspectRatioButton,
+      c.mediaTypeImageRadio,
+      c.resolution1KRadio,
+      c.countX1Radio,
+    ].filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+    for (const sel of probeSelectors) {
+      const found = await ctx.ax.findOne(sel);
+      if (found) return true;
+    }
+    return false;
+  }
+
   public async applyConfiguration(
     ctx: FlowSessionContext,
     config: FlowGenerationConfig,
@@ -43,15 +59,26 @@ export class FlowConfigService {
       const triggerSel = c.settingsTriggerButton;
       if (!triggerSel) throw new SelectorNotFoundError('Missing settingsTriggerButton in selectors.json');
 
-      await ctx.ax.clickControl(triggerSel, 6000);
-      await this.pacer.pauseBetweenActions(600, 1400);
+      const alreadyOpen = await this.isSettingsPopoverOpen(ctx);
+      if (!alreadyOpen) {
+        await ctx.ax.clickControl(triggerSel, 6000);
+        await this.pacer.pauseBetweenActions(600, 1400);
+      }
 
       try {
         if (config.mediaType) {
           const sel = config.mediaType === 'image' ? c.mediaTypeImageRadio : c.mediaTypeVideoRadio;
           if (!sel) throw new SelectorNotFoundError(`Missing selector for mediaType=${config.mediaType}`);
-          const node = await ctx.ax.waitFor(sel, 5000);
-          if (!node.checked) {
+          const fallbackNames =
+            sel.names ?? (config.mediaType === 'image' ? ['Imagen', 'Imágenes', 'Image', 'Images'] : ['Vídeo', 'Vídeos', 'Video', 'Videos']);
+          let node = await ctx.ax.findOne(sel);
+          if (!node) {
+            node = await ctx.ax.findByAnyRoleAndNames(['radio', 'tab', 'button', 'menuitemradio'], fallbackNames);
+          }
+          if (!node) {
+            node = await ctx.ax.waitFor(sel, 4000);
+          }
+          if (!node.checked && !node.pressed) {
             await ctx.ax.clickNode(node);
             await this.pacer.pauseBetweenActions(600, 1400);
           }
@@ -83,10 +110,16 @@ export class FlowConfigService {
           if (!modelSel) throw new SelectorNotFoundError('Missing modelSelectorButton in selectors.json');
           await ctx.ax.clickControl(modelSel, 5000);
           await this.pacer.pauseBetweenActions(500, 1200);
-          const option =
-            (await ctx.ax.findByRoleAndText('menuitem', config.model)) ??
-            (await ctx.ax.findByRoleAndText('menuitemradio', config.model)) ??
-            (await ctx.ax.findByRoleAndText('option', config.model));
+          const modelDeadline = Date.now() + 2500;
+          let option = null;
+          while (Date.now() < modelDeadline) {
+            option =
+              (await ctx.ax.findByRoleAndText('menuitem', config.model)) ??
+              (await ctx.ax.findByRoleAndText('menuitemradio', config.model)) ??
+              (await ctx.ax.findByRoleAndText('option', config.model));
+            if (option) break;
+            await new Promise((r) => setTimeout(r, 150));
+          }
           if (!option) {
             throw new SelectorNotFoundError(`Model option '${config.model}' not found in menu`);
           }
@@ -139,10 +172,12 @@ export class FlowConfigService {
           applied.count = config.count;
         }
       } finally {
-        // Close settings popover cleanly without masking any inner error
+        // Close settings popover cleanly ONLY if it is still open (never re-open a closed popover)
         try {
-          await ctx.ax.clickControl(triggerSel, 4000);
-          await this.pacer.pauseBetweenActions(400, 900);
+          if (await this.isSettingsPopoverOpen(ctx)) {
+            await ctx.ax.clickControl(triggerSel, 4000);
+            await this.pacer.pauseBetweenActions(400, 900);
+          }
         } catch {
           // Popover may already be closed
         }

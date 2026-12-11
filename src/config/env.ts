@@ -32,6 +32,9 @@ export interface AppConfig {
   dailyGenerationLimit: number;
   minCooldownMs: number;
   maxCooldownMs: number;
+  minUpscaleCooldownMs?: number;
+  maxUpscaleCooldownMs?: number;
+  hourlyUpscaleLimit?: number;
   defaultDownloadDir: string;
   dbPath: string;
   selectorsPath: string;
@@ -99,6 +102,9 @@ export function loadConfig(): AppConfig {
 
   const minCooldownMs = parseIntEnv('FLOW_MIN_COOLDOWN_MS', 10_000, 0);
   const maxCooldownMs = Math.max(minCooldownMs, parseIntEnv('FLOW_MAX_COOLDOWN_MS', 30_000, 0));
+  const minUpscaleCooldownMs = parseIntEnv('FLOW_MIN_UPSCALE_COOLDOWN_MS', 18_000, 0);
+  const maxUpscaleCooldownMs = Math.max(minUpscaleCooldownMs, parseIntEnv('FLOW_MAX_UPSCALE_COOLDOWN_MS', 38_000, 0));
+  const hourlyUpscaleLimit = parseIntEnv('FLOW_HOURLY_UPSCALE_LIMIT', 10, 1);
 
   const allowRemoteCdp = String(process.env.FLOW_ALLOW_REMOTE_CDP ?? 'false').toLowerCase() === 'true';
   const cdpUrl = validateCdpUrlLoopback(process.env.FLOW_CDP_URL ?? 'http://127.0.0.1:9222', allowRemoteCdp);
@@ -115,6 +121,9 @@ export function loadConfig(): AppConfig {
     dailyGenerationLimit: parseIntEnv('FLOW_DAILY_GENERATION_LIMIT', 40, 1),
     minCooldownMs,
     maxCooldownMs,
+    minUpscaleCooldownMs,
+    maxUpscaleCooldownMs,
+    hourlyUpscaleLimit,
     defaultDownloadDir: process.env.FLOW_DEFAULT_DOWNLOAD_DIR ?? resolve(REPO_ROOT, 'downloads'),
     dbPath: process.env.FLOW_DB_PATH ?? resolve(REPO_ROOT, 'data', 'flow-safety.sqlite'),
     selectorsPath: process.env.FLOW_SELECTORS_PATH ?? resolve(REPO_ROOT, 'config', 'selectors.json'),

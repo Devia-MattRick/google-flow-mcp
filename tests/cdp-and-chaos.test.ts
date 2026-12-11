@@ -15,6 +15,7 @@ import { BiomimeticPacer } from '../src/domain/safety/biomimetic-pacer.js';
 import { FlowLibraryService } from '../src/adapters/flow/flow-library.service.js';
 import { FlowGenerationService } from '../src/adapters/flow/flow-generation.service.js';
 import { FlowConfigService } from '../src/adapters/flow/flow-config.service.js';
+import { FlowProjectService } from '../src/adapters/flow/flow-project.service.js';
 import { FileChooserBridge } from '../src/adapters/cdp/file-chooser-bridge.js';
 import type { FlowSessionContext } from '../src/adapters/flow/flow-session.runner.js';
 
@@ -498,6 +499,358 @@ describe('AxLocator, ProseMirrorDriver & Circuit Breaker Chaos', () => {
       expect(mockCdp.sent.some((s) => s.method === 'Input.dispatchKeyEvent' && s.params.key === 'Escape')).toBe(true);
     } finally {
       observer.stop();
+    }
+  });
+
+  it('attaches existing library asset by assetIndex via card menu "Añadir a la petición"', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      mockCdp.axNodes.push({
+        nodeId: 'add-prompt-item',
+        role: { value: 'menuitem' },
+        name: { value: 'Añadir a la petición' },
+        backendDOMNodeId: 501,
+      });
+
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'Runtime.evaluate' && String(params.expression ?? '').includes('más opciones')) {
+          return { result: { value: { found: true, x: 60, y: 60, width: 24, height: 24 } } } as T;
+        }
+        return origSend<T>(method, params);
+      };
+
+      const cfg: AppConfig = {
+        cdpUrl: 'http://127.0.0.1:9222',
+        chromeProfileDir: '.',
+        liveMutationsEnabled: true,
+        actionConfirmationPassphrase: 'TEST_SECRET_PASS',
+        mrtrHmacSecret: 'DEDICATED_HMAC_SIGNING_SECRET_CDP_TEST_KEY',
+        hourlyGenerationLimit: 10,
+        dailyGenerationLimit: 40,
+        minCooldownMs: 0,
+        maxCooldownMs: 0,
+        defaultDownloadDir: '.',
+        dbPath: ':memory:',
+        selectorsPath: join(process.cwd(), 'config', 'selectors.json'),
+        isTestEnv: true,
+      };
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const genService = new FlowGenerationService(cfg, safety);
+      const res = await genService.attachIngredients(ctx, { assetIndex: 0 });
+      expect(res.attachedFiles).toEqual([]);
+      expect(res.attachedLibraryAsset?.method).toBe('card_menu_add_to_prompt');
+      expect(res.attachedLibraryAsset?.assetIndex).toBe(0);
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('attaches existing library asset by assetQuery via "+ Añadir ingredientes" modal', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      mockCdp.axNodes.push(
+        {
+          nodeId: 'add-ing-btn',
+          role: { value: 'button' },
+          name: { value: 'Añadir ingredientes a ventana para peticiones' },
+          backendDOMNodeId: 601,
+        },
+        {
+          nodeId: 'asset-opt-1',
+          role: { value: 'option' },
+          name: { value: 'Dark presentation background canvas Imagen' },
+          backendDOMNodeId: 602,
+        },
+        {
+          nodeId: 'modal-add-btn',
+          role: { value: 'button' },
+          name: { value: 'Añadir a petición' },
+          backendDOMNodeId: 603,
+        },
+      );
+
+      const cfg: AppConfig = {
+        cdpUrl: 'http://127.0.0.1:9222',
+        chromeProfileDir: '.',
+        liveMutationsEnabled: true,
+        actionConfirmationPassphrase: 'TEST_SECRET_PASS',
+        mrtrHmacSecret: 'DEDICATED_HMAC_SIGNING_SECRET_CDP_TEST_KEY',
+        hourlyGenerationLimit: 10,
+        dailyGenerationLimit: 40,
+        minCooldownMs: 0,
+        maxCooldownMs: 0,
+        defaultDownloadDir: '.',
+        dbPath: ':memory:',
+        selectorsPath: join(process.cwd(), 'config', 'selectors.json'),
+        isTestEnv: true,
+      };
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const genService = new FlowGenerationService(cfg, safety);
+      const res = await genService.attachIngredients(ctx, { assetQuery: 'Dark presentation' });
+      expect(res.attachedLibraryAsset?.method).toBe('ingredient_modal_add_to_prompt');
+      expect(res.attachedLibraryAsset?.selectedLabel).toContain('Dark presentation');
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('trips Circuit Breaker passively when HTTP 200 batchexecute body contains PUBLIC_ERROR_UNUSUAL_ACTIVITY', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      const rpcReqId = 'req-rpc-unusual-1';
+      mockCdp.networkBodies.set(rpcReqId, {
+        body: `)]}'\n[["wrb.fr","SPrCad",null,null,null,[7,null,[["type.googleapis.com/google.rpc.ErrorInfo",["PUBLIC_ERROR_UNUSUAL_ACTIVITY"]]]],"generic"]]`,
+        base64Encoded: false,
+      });
+
+      mockCdp.emit('Network.responseReceived', {
+        requestId: rpcReqId,
+        response: {
+          url: 'https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=SPrCad',
+          status: 200,
+          mimeType: 'application/json',
+        },
+      });
+      mockCdp.emit('Network.loadingFinished', { requestId: rpcReqId });
+
+      // Wait briefly for async Network.getResponseBody microtask
+      await new Promise((r) => setTimeout(r, 30));
+
+      const cb = safety.getCircuitBreakerState();
+      expect(cb.isOpen).toBe(true);
+      expect(cb.lastSignal).toBe('RPC_ERROR:PUBLIC_ERROR_UNUSUAL_ACTIVITY');
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('aborts downloadAssetWithUpscale immediately when Circuit Breaker opens during polling', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    const outDir = mkdtempSync(join(tmpdir(), 'flow-2k-abort-'));
+    try {
+      mockCdp.axNodes.push(
+        { nodeId: '20', role: { value: 'menuitem' }, name: { value: 'Descargar' }, backendDOMNodeId: 201 },
+        { nodeId: '21', role: { value: 'menuitem' }, name: { value: '2K' }, backendDOMNodeId: 202 },
+      );
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'Runtime.evaluate' && String(params.expression ?? '').includes('más opciones')) {
+          return { result: { value: { found: true, x: 50, y: 50, width: 24, height: 24 } } } as T;
+        }
+        return origSend<T>(method, params);
+      };
+
+      const lib = new FlowLibraryService(safety.pacer, () => safety.getCircuitBreakerState());
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+
+      // Trip circuit breaker right after clicking 2K
+      setTimeout(() => {
+        safety.tripCircuitBreaker('Unusual activity detected', 'RPC_ERROR:PUBLIC_ERROR_UNUSUAL_ACTIVITY');
+      }, 30);
+
+      const startedAt = Date.now();
+      await expect(lib.downloadAssetWithUpscale(ctx, 0, '2K', outDir, 'abort_test', 10_000)).rejects.toThrow(
+        'Circuit Breaker opened',
+      );
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+    } finally {
+      observer.stop();
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves library asset index dynamically via assetQuery', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'Runtime.evaluate' && String(params.expression ?? '').includes('document.querySelectorAll(\'main img\')')) {
+          return {
+            result: {
+              value: [
+                { index: 0, label: 'Executive CTA Slide 06', src: 'https://flow.google.com/img0.png', width: 512, height: 512 },
+                { index: 1, label: 'Dark presentation background canvas', src: 'https://flow.google.com/img1.png', width: 512, height: 512 },
+              ],
+            },
+          } as T;
+        }
+        return origSend<T>(method, params);
+      };
+
+      const lib = new FlowLibraryService(safety.pacer);
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const resolved = await lib.resolveAssetIndex(ctx, { assetQuery: 'Dark presentation' });
+      expect(resolved.assetIndex).toBe(1);
+      expect(resolved.src).toBe('https://flow.google.com/img1.png');
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('keeps FlowConfigService popover idempotent when settings popover is already open', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      let triggerClicks = 0;
+      // Popover controls are already mounted in AX tree
+      mockCdp.axNodes.push(
+        { nodeId: 'cfg-trig', role: { value: 'button' }, name: { value: 'Activador de ajustes' }, backendDOMNodeId: 700 },
+        { nodeId: 'cfg-ar', role: { value: 'button' }, name: { value: 'Relación de aspecto: 4:5' }, backendDOMNodeId: 701 },
+        { nodeId: 'cfg-4k', role: { value: 'radio' }, name: { value: '4K' }, backendDOMNodeId: 702 },
+        { nodeId: 'cfg-high', role: { value: 'radio' }, name: { value: 'Alto' }, backendDOMNodeId: 703 },
+        { nodeId: 'cfg-x2', role: { value: 'radio' }, name: { value: 'x2' }, backendDOMNodeId: 704 },
+      );
+
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'DOM.getBoxModel' && params.backendNodeId === 700) {
+          triggerClicks += 1;
+        }
+        return origSend<T>(method, params);
+      };
+
+      const cfgService = new FlowConfigService(safety.pacer);
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const res = await cfgService.applyConfiguration(ctx, {
+        resolution: '4K',
+        reasoning: 'high',
+        count: 2,
+      });
+
+      expect((res.applied as Record<string, unknown>).resolution).toBe('4K');
+      expect((res.applied as Record<string, unknown>).reasoning).toBe('high');
+      expect((res.applied as Record<string, unknown>).count).toBe(2);
+      // Should only click trigger ONCE (to close in finally), NOT twice (skipped opening because already open)
+      expect(triggerClicks).toBe(1);
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('extracts sanitized settings.model in FlowProjectService.inspectCurrentProject', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    try {
+      mockCdp.axNodes.push({
+        nodeId: 'model-btn',
+        role: { value: 'button' },
+        name: { value: 'Seleccionar familia de modelos' },
+        backendDOMNodeId: 801,
+      });
+
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'DOM.resolveNode' && params.backendNodeId === 801) {
+          return { object: { objectId: 'obj-model-btn' } } as T;
+        }
+        if (method === 'Runtime.callFunctionOn' && params.objectId === 'obj-model-btn') {
+          return { result: { value: 'Nano Banana 3' } } as T;
+        }
+        return origSend<T>(method, params);
+      };
+
+      const projectService = new FlowProjectService();
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const inspection = await projectService.inspectCurrentProject(ctx);
+      expect(inspection.settings.model).toBe('Nano Banana 3');
+    } finally {
+      observer.stop();
+    }
+  });
+
+  it('polls for deferred 2K resolution submenu option in downloadAssetWithUpscale', async () => {
+    const observer = new PassiveNetworkObserver(mockCdp, safety, selectors);
+    await observer.start();
+    const outDir = mkdtempSync(join(tmpdir(), 'flow-2k-poll-'));
+    try {
+      mockCdp.axNodes.push({
+        nodeId: '20',
+        role: { value: 'menuitem' },
+        name: { value: 'Descargar' },
+        backendDOMNodeId: 201,
+      });
+
+      let activeDownloadPath = outDir;
+      let clickedDescargar = false;
+      const origSend = mockCdp.send.bind(mockCdp);
+      mockCdp.send = async <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+        if (method === 'Browser.setDownloadBehavior' && typeof params.downloadPath === 'string') {
+          activeDownloadPath = params.downloadPath;
+        }
+        if (method === 'Runtime.evaluate' && String(params.expression ?? '').includes('más opciones')) {
+          return { result: { value: { found: true, x: 50, y: 50, width: 24, height: 24 } } } as T;
+        }
+        if (method === 'DOM.getBoxModel' && params.backendNodeId === 201 && !clickedDescargar) {
+          clickedDescargar = true;
+          // Mount 2K menuitem asynchronously after 180ms to verify polling
+          setTimeout(() => {
+            mockCdp.axNodes.push({
+              nodeId: '21',
+              role: { value: 'menuitem' },
+              name: { value: '2K' },
+              backendDOMNodeId: 202,
+            });
+          }, 180);
+        }
+        if (method === 'DOM.getBoxModel' && params.backendNodeId === 202) {
+          setTimeout(() => {
+            writeFileSync(join(activeDownloadPath, 'sample_2k.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+            mockCdp.emit('Browser.downloadWillBegin', { suggestedFilename: 'sample_2k.jpg' });
+            mockCdp.emit('Browser.downloadProgress', { state: 'completed' });
+          }, 40);
+        }
+        return origSend<T>(method, params);
+      };
+
+      const lib = new FlowLibraryService(safety.pacer, () => safety.getCircuitBreakerState());
+      const ctx: FlowSessionContext = {
+        cdp: mockCdp,
+        ax: new AxLocator(mockCdp, safety.pacer),
+        observer,
+        selectors,
+      };
+      const res = await lib.downloadAssetWithUpscale(ctx, 0, '2K', outDir, 'poll_test', 5000);
+      expect(res.resolution).toBe('2K');
+      expect(res.bytes).toBe(4);
+    } finally {
+      observer.stop();
+      rmSync(outDir, { recursive: true, force: true });
     }
   });
 });

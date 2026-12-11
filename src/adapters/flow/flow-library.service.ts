@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, stat
 import { basename, extname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FlowLibraryAsset } from '../../domain/models/index.js';
-import { InvalidPathError, CdpSessionError, SelectorNotFoundError } from '../../domain/errors/index.js';
+import { CircuitOpenError, InvalidPathError, CdpSessionError, FlowError, SelectorNotFoundError } from '../../domain/errors/index.js';
 import { BiomimeticPacer } from '../../domain/safety/biomimetic-pacer.js';
 import { evaluateL1Risk, sanitizeUntrustedText, wrapContextProvenance } from '../../domain/safety/sanitizer.js';
 import type { FlowSessionContext } from './flow-session.runner.js';
@@ -30,7 +30,33 @@ export interface ListLibraryOptions {
 }
 
 export class FlowLibraryService {
-  constructor(private readonly pacer: BiomimeticPacer = new BiomimeticPacer()) {}
+  constructor(
+    private readonly pacer: BiomimeticPacer = new BiomimeticPacer(),
+    private readonly getCircuitState?: () => { isOpen: boolean; reason: string | null },
+  ) {}
+
+  public async resolveAssetIndex(
+    ctx: FlowSessionContext,
+    selector: { assetIndex?: number; assetQuery?: string },
+  ): Promise<{ assetIndex: number; src: string | null; label: string }> {
+    const { assets } = await this.listLibraryAssets(ctx, { limit: 100, offset: 0, includeUrls: true });
+    if (selector.assetQuery?.trim()) {
+      const needle = selector.assetQuery.trim().toLowerCase();
+      const matched = assets.find((a) => a.label.toLowerCase().includes(needle));
+      if (!matched) {
+        throw new FlowError('ASSET_NOT_FOUND', `No library asset matching "${selector.assetQuery}" found in active project`);
+      }
+      return { assetIndex: matched.index, src: matched.src, label: matched.label };
+    }
+    if (selector.assetIndex !== undefined) {
+      const asset = assets[selector.assetIndex];
+      if (!asset) {
+        throw new FlowError('ASSET_NOT_FOUND', `Library asset #${selector.assetIndex} not found (total=${assets.length})`);
+      }
+      return { assetIndex: asset.index, src: asset.src, label: asset.label };
+    }
+    throw new FlowError('INVALID_INPUT', 'Either assetIndex or assetQuery must be provided to resolve a library asset');
+  }
 
   public async listLibraryAssets(
     ctx: FlowSessionContext,
@@ -330,7 +356,7 @@ export class FlowLibraryService {
       });
       await this.pacer.pauseBetweenActions(550, 1100);
 
-      // 2. Click "Descargar" / "Download" menu item if present (opens resolution submenu or triggers download)
+      // 2. Hover + Click "Descargar" / "Download" menu item if present (opens resolution submenu or triggers download)
       const downloadItem =
         (await ctx.ax.findByRoleAndText('menuitem', 'descargar')) ??
         (await ctx.ax.findByRoleAndText('menuitem', 'download')) ??
@@ -338,16 +364,39 @@ export class FlowLibraryService {
         (await ctx.ax.findByRoleAndText('button', 'download'));
 
       if (downloadItem) {
+        if (downloadItem.backendDOMNodeId) {
+          try {
+            const dlRect = await ctx.ax.getBoundingRect(downloadItem.backendDOMNodeId);
+            const hoverPt = this.pacer.jitterPointInBox(dlRect);
+            await ctx.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hoverPt.x, y: hoverPt.y });
+            await this.pacer.pauseBetweenActions(200, 450);
+          } catch {
+            // Non-fatal: proceed directly to clickNode
+          }
+        }
         await ctx.ax.clickNode(downloadItem);
-        await this.pacer.pauseBetweenActions(550, 1100);
+        await this.pacer.pauseBetweenActions(400, 800);
       }
 
-      // 3. Click the requested resolution option (1K / 2K / 4K)
-      const resOption =
-        (await ctx.ax.findByRoleAndText('menuitem', resolution)) ??
-        (await ctx.ax.findByRoleAndText('menuitemradio', resolution)) ??
-        (await ctx.ax.findByRoleAndText('button', resolution)) ??
-        (await ctx.ax.findByRoleAndText('option', resolution));
+      // 3. Poll briefly for the requested resolution option (1K / 2K / 4K) inside the submenu
+      const submenuDeadline = Date.now() + 2500;
+      let resOption = null;
+      while (Date.now() < submenuDeadline) {
+        if (this.getCircuitState?.().isOpen) {
+          const cb = this.getCircuitState();
+          throw new CircuitOpenError(
+            `Upscale download aborted because Circuit Breaker opened: ${cb.reason ?? 'Safety signal'}`,
+            { circuit: cb },
+          );
+        }
+        resOption =
+          (await ctx.ax.findByRoleAndText('menuitem', resolution)) ??
+          (await ctx.ax.findByRoleAndText('menuitemradio', resolution)) ??
+          (await ctx.ax.findByRoleAndText('button', resolution)) ??
+          (await ctx.ax.findByRoleAndText('option', resolution));
+        if (resOption) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
 
       if (!resOption) {
         throw new SelectorNotFoundError(
@@ -362,6 +411,15 @@ export class FlowLibraryService {
       let resolvedPath: string | null = null;
 
       while (Date.now() < deadline) {
+        if (this.getCircuitState) {
+          const cb = this.getCircuitState();
+          if (cb.isOpen) {
+            throw new CircuitOpenError(
+              `Upscale download aborted immediately because Circuit Breaker opened: ${cb.reason ?? 'Safety signal'}`,
+              { circuit: cb },
+            );
+          }
+        }
         if (downloadFailed) {
           throw new CdpSessionError(downloadFailed);
         }

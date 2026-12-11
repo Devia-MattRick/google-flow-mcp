@@ -113,6 +113,16 @@ export class SqliteSafetyStore {
 
       CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
         ON audit_log(created_at);
+
+      CREATE TABLE IF NOT EXISTS upscale_history (
+        id TEXT PRIMARY KEY,
+        asset_index INTEGER,
+        resolution TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_upscale_history_created_at
+        ON upscale_history(created_at);
     `);
 
     // Idempotent migration for existing SQLite databases created before `status` column existed
@@ -234,6 +244,31 @@ export class SqliteSafetyStore {
   public getLastGenerationAt(): number | null {
     const row = this.db
       .prepare('SELECT MAX(created_at) as last_at FROM generation_history')
+      .get() as { last_at: number | null } | undefined;
+    return row?.last_at ?? null;
+  }
+
+  public recordUpscale(
+    input: { assetIndex?: number | null; resolution: string },
+    nowMs = Date.now(),
+  ): string {
+    const id = randomUUID();
+    this.db
+      .prepare('INSERT INTO upscale_history (id, asset_index, resolution, created_at) VALUES (?, ?, ?, ?)')
+      .run(id, input.assetIndex ?? null, input.resolution, nowMs);
+    return id;
+  }
+
+  public countUpscalesSince(sinceMs: number): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM upscale_history WHERE created_at >= ?')
+      .get(sinceMs) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public getLastUpscaleAt(): number | null {
+    const row = this.db
+      .prepare('SELECT MAX(created_at) as last_at FROM upscale_history')
       .get() as { last_at: number | null } | undefined;
     return row?.last_at ?? null;
   }

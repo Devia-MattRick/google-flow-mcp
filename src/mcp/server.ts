@@ -111,7 +111,7 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
   const projects = new FlowProjectService();
   const configs = new FlowConfigService(safety.pacer);
   const generation = new FlowGenerationService(config, safety);
-  const library = new FlowLibraryService(safety.pacer);
+  const library = new FlowLibraryService(safety.pacer, () => safety.getCircuitBreakerState());
 
   const server = new McpServer({
     name: 'google-flow-mcp',
@@ -380,7 +380,7 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
     {
       title: 'Attach Reference Image Ingredients',
       description:
-        '[MUTATING - HITL REQUIRED] Attaches one or more local reference images (.png/.jpg/.webp) as Ingredients in Google Flow via pure CDP FileChooser.',
+        '[MUTATING - HITL REQUIRED] Attaches one or more local reference images (.png/.jpg/.webp) via pure CDP FileChooser OR an existing active-project library asset (by assetIndex or assetQuery) via "Añadir a la petición" / "+ Añadir ingredientes".',
       inputSchema: IngredientAttachInputSchema,
       outputSchema: MutationGateOutputSchema,
       annotations: MUTATING_ANNOTATIONS,
@@ -388,15 +388,47 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
     async (args, extra) => {
       const traceparent = extractTraceparent(extra);
       try {
-        const validatedPaths = validateIngredientPaths(args.filePaths);
+        const hasFiles = Array.isArray(args.filePaths) && args.filePaths.length > 0;
+        const hasAsset = args.assetIndex !== undefined || Boolean(args.assetQuery?.trim());
+        if (!hasFiles && !hasAsset) {
+          throw new FlowError(
+            'INVALID_INPUT',
+            'Provide at least one of: filePaths (local image paths), assetIndex (existing library asset index), or assetQuery (library asset name).',
+          );
+        }
+        const validatedPaths = hasFiles ? validateIngredientPaths(args.filePaths!) : undefined;
+        const summaryParts: string[] = [];
+        if (args.assetIndex !== undefined) summaryParts.push(`library asset #${args.assetIndex}`);
+        if (args.assetQuery) summaryParts.push(`library asset matching "${args.assetQuery}"`);
+        if (validatedPaths) summaryParts.push(`${validatedPaths.length} local file(s)`);
+
         const res = await safety.runMutation({
           toolName: 'flow_ingredient_attach',
-          actionSummary: `Attach ${validatedPaths.length} ingredient image(s) to active Google Flow prompt`,
+          actionSummary: `Attach ${summaryParts.join(' + ')} to active Google Flow prompt`,
           args,
           traceparent,
-          dryRunResult: () => ({ simulated: true, attachedFiles: validatedPaths }),
-          executeLive: () =>
-            runner.withSession((ctx) => generation.attachIngredients(ctx, validatedPaths, args.acceptRightsDialog)),
+          dryRunResult: () => ({
+            simulated: true,
+            attachedFiles: validatedPaths ?? [],
+            ...(hasAsset
+              ? {
+                  attachedLibraryAsset: {
+                    method: args.assetQuery ? 'ingredient_modal_add_to_prompt' : 'card_menu_add_to_prompt',
+                    assetIndex: args.assetIndex,
+                    assetQuery: args.assetQuery,
+                  },
+                }
+              : {}),
+          }),
+          executeLive: async () =>
+            (await runner.withSession((ctx) =>
+              generation.attachIngredients(ctx, {
+                filePaths: validatedPaths,
+                assetIndex: args.assetIndex,
+                assetQuery: args.assetQuery,
+                acceptRightsDialog: args.acceptRightsDialog,
+              }),
+            )) as unknown as Record<string, unknown>,
         });
         return okResponse(res);
       } catch (err) {
@@ -462,31 +494,44 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
     async (args, extra) => {
       const traceparent = extractTraceparent(extra);
       try {
+        if (args.assetIndex === undefined && !args.assetQuery?.trim()) {
+          throw new FlowError(
+            'INVALID_INPUT',
+            'Provide either assetIndex (0-based library index) or assetQuery (substring of asset label) to download.',
+          );
+        }
         // Validate downloadDir early (even before preview/execution) to reject traversal/symlinks fail-closed
         const safeDir = resolveSafeDownloadDir(args.downloadDir, config.defaultDownloadDir);
+        const isUpscale = Boolean(args.resolution && args.resolution !== 'original');
+        const targetLabel = args.assetQuery ? `matching "${args.assetQuery}"` : `#${args.assetIndex}`;
         const res = await safety.runMutation({
           toolName: 'flow_asset_download',
-          actionSummary: `Download library asset #${args.assetIndex} (${args.resolution}) to ${safeDir}`,
+          actionSummary: `Download library asset ${targetLabel} (${args.resolution}) to ${safeDir}`,
           args,
+          isUpscale,
+          upscaleMeta: { assetIndex: args.assetIndex ?? null, resolution: args.resolution },
           traceparent,
           dryRunResult: () => ({
             simulated: true,
-            assetIndex: args.assetIndex,
+            assetIndex: args.assetIndex ?? null,
+            assetQuery: args.assetQuery ?? null,
             resolution: args.resolution,
             downloadDir: safeDir,
           }),
           executeLive: () =>
             runner.withSession(async (ctx) => {
-              const prefix = args.fileNamePrefix ?? `flow_asset_${args.assetIndex}`;
-              if (args.resolution && args.resolution !== 'original') {
-                return library.downloadAssetWithUpscale(ctx, args.assetIndex, args.resolution, safeDir, prefix);
+              const resolved = await library.resolveAssetIndex(ctx, {
+                assetIndex: args.assetIndex,
+                assetQuery: args.assetQuery,
+              });
+              const prefix = args.fileNamePrefix ?? `flow_asset_${resolved.assetIndex}`;
+              if (isUpscale && args.resolution && args.resolution !== 'original') {
+                return library.downloadAssetWithUpscale(ctx, resolved.assetIndex, args.resolution, safeDir, prefix);
               }
-              const { assets } = await library.listLibraryAssets(ctx, { limit: 100, offset: 0, includeUrls: true });
-              const asset = assets[args.assetIndex];
-              if (!asset?.src) {
-                throw new FlowError('ASSET_NOT_FOUND', `Library asset #${args.assetIndex} not found or has no src URL`);
+              if (!resolved.src) {
+                throw new FlowError('ASSET_NOT_FOUND', `Library asset #${resolved.assetIndex} has no src URL`);
               }
-              return library.downloadAssetByUrl(ctx, asset.src, safeDir, prefix);
+              return library.downloadAssetByUrl(ctx, resolved.src, safeDir, prefix);
             }),
         });
         return okResponse(res);

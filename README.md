@@ -27,13 +27,31 @@ Servidor MCP independiente (**TypeScript + CDP Puro `ws` + `node:sqlite` nativo*
    ```
 3. Iniciar tu Chrome de depuración con el flag anti-detección obligatorio:
    ```powershell
-   chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\Users\devia\.chrome-debug-profile" --disable-blink-features=AutomationControlled --no-first-run --no-default-browser-check
+   chrome.exe --remote-debugging-port=9222 --user-data-dir="%USERPROFILE%\.chrome-debug-profile" --disable-blink-features=AutomationControlled --no-first-run --no-default-browser-check
    ```
 4. Abrir `https://flow.google.com/` en una pestaña y verificar salud (Solo Lectura):
    ```powershell
+   pnpm run cli -- --help
+   pnpm run cli -- doctor
    pnpm run cli -- health
    pnpm run cli -- inspect
    ```
+
+---
+
+## CLI Diagnóstico Solo-Lectura (Dual-Surface Companion)
+
+Además del servidor MCP, el proyecto incluye un CLI diagnóstico **estrictamente solo-lectura** con salida JSON estructurada (`src/cli/index.ts`), `--help`, `--version`, `--compact` y códigos de salida semánticos (`0` OK, `1` Error, `2` Uso inválido, `3` CDP no disponible, `4` Circuit Breaker / Auth / Audit bloqueado):
+
+```powershell
+pnpm run cli -- doctor
+pnpm run cli -- verify-audit
+pnpm run cli -- library --limit 10 --offset 0 --no-urls --compact
+pnpm run cli -- ax-controls --role button,menuitem --match "Descargar" --limit 25
+```
+
+- **Skill operativa para agentes y usuarios**: [.agents/skills/google-flow-operator/SKILL.md](./.agents/skills/google-flow-operator/SKILL.md) (espejada 1:1 en [.claude/skills/google-flow-operator/SKILL.md](./.claude/skills/google-flow-operator/SKILL.md) para descubrimiento nativo en Claude Code)
+- **SOP de ingeniería (7 fases)**: [HARNESS.md](./HARNESS.md)
 
 ---
 
@@ -46,7 +64,7 @@ Añade esta entrada en tu configuración de servidores MCP (por ejemplo, `mcp_co
   "mcpServers": {
     "google-flow": {
       "command": "npx",
-      "args": ["tsx", "k:/google-flow-mcp/src/mcp/server.ts"],
+      "args": ["tsx", "<PATH_TO_REPO>/src/mcp/server.ts"],
       "env": {
         "FLOW_CDP_URL": "http://127.0.0.1:9222"
       }

@@ -38,6 +38,7 @@ export class FlowProjectService {
     const imageRadio = c.mediaTypeImageRadio ? nodes.find((n) => matchesControlSelector(n, c.mediaTypeImageRadio!)) : undefined;
     const videoRadio = c.mediaTypeVideoRadio ? nodes.find((n) => matchesControlSelector(n, c.mediaTypeVideoRadio!)) : undefined;
     const aspectBtn = c.aspectRatioButton ? nodes.find((n) => matchesControlSelector(n, c.aspectRatioButton!)) : undefined;
+    const modelBtn = c.modelSelectorButton ? nodes.find((n) => matchesControlSelector(n, c.modelSelectorButton!)) : undefined;
     const res1K = c.resolution1KRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution1KRadio!)) : undefined;
     const res4K = c.resolution4KRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution4KRadio!)) : undefined;
     const reasonLow = c.reasoningLowRadio ? nodes.find((n) => matchesControlSelector(n, c.reasoningLowRadio!)) : undefined;
@@ -48,13 +49,42 @@ export class FlowProjectService {
     const x3 = c.countX3Radio ? nodes.find((n) => matchesControlSelector(n, c.countX3Radio!)) : undefined;
     const x4 = c.countX4Radio ? nodes.find((n) => matchesControlSelector(n, c.countX4Radio!)) : undefined;
 
+    let rawModel: string | null = null;
+    if (modelBtn?.backendDOMNodeId) {
+      try {
+        const resolved = await ctx.cdp.send<{ object?: { objectId?: string } }>('DOM.resolveNode', {
+          backendNodeId: modelBtn.backendDOMNodeId,
+        });
+        if (resolved.object?.objectId) {
+          const textRes = await ctx.cdp.send<{ result?: { value?: string } }>('Runtime.callFunctionOn', {
+            objectId: resolved.object.objectId,
+            functionDeclaration: `function() {
+              const clone = this.cloneNode(true);
+              clone.querySelectorAll('[aria-hidden="true"], .material-symbols-outlined, .google-symbols, svg, i').forEach(el => el.remove());
+              return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+            }`,
+            returnByValue: true,
+          });
+          const candidate = (textRes.result?.value ?? '').trim();
+          if (candidate) rawModel = candidate.slice(0, 80);
+        }
+      } catch {
+        // Non-fatal: fallback to null if DOM node detached
+      }
+    }
+
     const pointsMatch = pageInfo.bodyText.match(/(?:consumirá|will use|uses)\s+\d+\s+(?:puntos|credits|points)/i);
 
     const rawTitle = headingNode?.name || pageInfo.title;
     const rawPoints = pointsMatch ? pointsMatch[0] : '';
-    const l1RiskScore = Math.max(evaluateL1Risk(rawTitle).score, evaluateL1Risk(rawPoints).score);
+    const l1RiskScore = Math.max(
+      evaluateL1Risk(rawTitle).score,
+      evaluateL1Risk(rawPoints).score,
+      evaluateL1Risk(rawModel ?? '').score,
+    );
     const cleanTitle = sanitizeUntrustedText(rawTitle);
     const cleanPoints = pointsMatch ? sanitizeUntrustedText(rawPoints) : null;
+    const cleanModel = rawModel ? sanitizeUntrustedText(rawModel) : null;
 
     const inspection: FlowProjectInspection = {
       projectId: extractProjectIdFromUrl(pageInfo.url),
@@ -67,7 +97,7 @@ export class FlowProjectService {
       settings: {
         mediaType: imageRadio?.checked ? 'image' : videoRadio?.checked ? 'video' : null,
         aspectRatio: aspectBtn ? sanitizeUntrustedText(aspectBtn.name) : null,
-        model: null,
+        model: cleanModel,
         resolution: res4K?.checked ? '4K' : res1K?.checked ? '1K' : null,
         reasoning: reasonHigh?.checked ? 'high' : reasonMed?.checked ? 'medium' : reasonLow?.checked ? 'low' : null,
         count: x4?.checked ? 4 : x3?.checked ? 3 : x2?.checked ? 2 : x1?.checked ? 1 : null,
@@ -199,6 +229,8 @@ export class FlowProjectService {
     }
 
     if (params.projectName) {
+      // Allow Angular inline title editor to finish hydrating after /project/<id> navigation
+      await new Promise((r) => setTimeout(r, 600));
       await this.renameCurrentProject(ctx, params.projectName);
     }
 
@@ -211,52 +243,82 @@ export class FlowProjectService {
       throw new SelectorNotFoundError('Missing projectTitleInput in selectors.json');
     }
 
-    const inputNode = await ctx.ax.waitFor(titleInputSel, 10_000);
-    await ctx.ax.clickNode(inputNode);
+    const desired = newTitle.trim();
+    const attemptRename = async (): Promise<FlowProjectInspection> => {
+      const inputNode = await ctx.ax.waitFor(titleInputSel, 10_000);
+      await ctx.ax.clickNode(inputNode);
+      if (inputNode.backendDOMNodeId) {
+        try {
+          await ctx.cdp.send('DOM.focus', { backendNodeId: inputNode.backendDOMNodeId });
+        } catch {
+          // Non-fatal: clickNode already attempted focus
+        }
+      }
 
-    // Select all and replace using Input domain with explicit Chromium editing commands (Windows/macOS safe)
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'a',
-      code: 'KeyA',
-      windowsVirtualKeyCode: 65,
-      modifiers: 2,
-      commands: ['selectAll'],
-    });
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'a',
-      code: 'KeyA',
-      windowsVirtualKeyCode: 65,
-      modifiers: 2,
-    });
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Backspace',
-      code: 'Backspace',
-      windowsVirtualKeyCode: 8,
-    });
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Backspace',
-      code: 'Backspace',
-      windowsVirtualKeyCode: 8,
-    });
-    await ctx.cdp.send('Input.insertText', { text: newTitle.trim() });
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Enter',
-      code: 'Enter',
-      windowsVirtualKeyCode: 13,
-    });
-    await ctx.cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Enter',
-      code: 'Enter',
-      windowsVirtualKeyCode: 13,
-    });
+      // Select all and replace using Input domain with explicit Chromium editing commands (Windows/macOS safe)
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'a',
+        code: 'KeyA',
+        windowsVirtualKeyCode: 65,
+        modifiers: 2,
+        commands: ['selectAll'],
+      });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'a',
+        code: 'KeyA',
+        windowsVirtualKeyCode: 65,
+        modifiers: 2,
+      });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Backspace',
+        code: 'Backspace',
+        windowsVirtualKeyCode: 8,
+      });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Backspace',
+        code: 'Backspace',
+        windowsVirtualKeyCode: 8,
+      });
+      await ctx.cdp.send('Input.insertText', { text: desired });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+      // Blur via Tab to trigger Angular onBlur persistence if Enter alone didn't commit
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9,
+      });
+      await ctx.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9,
+      });
 
-    await new Promise((r) => setTimeout(r, 800));
-    return this.inspectCurrentProject(ctx);
+      await new Promise((r) => setTimeout(r, 800));
+      return this.inspectCurrentProject(ctx);
+    };
+
+    let inspection = await attemptRename();
+    if (desired && !inspection.title.toLowerCase().includes(desired.toLowerCase())) {
+      await new Promise((r) => setTimeout(r, 500));
+      inspection = await attemptRename();
+    }
+    return inspection;
   }
 }

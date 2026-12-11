@@ -1,4 +1,4 @@
-# AGENTS.md — Protocolo Operativo y Pausa de Seguridad Crítica para `google-flow-mcp`
+# AGENTS.md / CLAUDE.md — Protocolo Operativo y Pausa de Seguridad Crítica para `google-flow-mcp`
 
 > [!CAUTION]
 > **PAUSA DE SEGURIDAD CRÍTICA Y PROTECCIÓN DE CUENTA GOOGLE**
@@ -15,6 +15,8 @@
 - **Alcance Funcional v1**:
   - **Lectura**: Diagnóstico de salud CDP/sesión (`flow_health_check`), listado de proyectos (`flow_project_list`), inspección del proyecto y configuración activa (`flow_project_inspect`), listado de biblioteca (`flow_library_list`) y auditoría del motor de seguridad (`flow_safety_status`).
   - **Mutación (siempre autorizada)**: Selección/creación y renombrado de proyectos (`flow_project_select_or_create`, `flow_project_rename`), configuración completa de generación y Modo Agente (`flow_configure`), carga de ingredientes visuales (`flow_ingredient_attach`), generación de imágenes 4K vía ProseMirror (`flow_generate`), descarga de assets (`flow_asset_download`) y restablecimiento manual del Circuit Breaker (`flow_circuit_reset`).
+- **Skill Instructiva Operativa (Lectura Recomendada para Agentes IA y Usuarios)**:
+  - Consulta [`.agents/skills/google-flow-operator/SKILL.md`](./.agents/skills/google-flow-operator/SKILL.md) (espejada 1:1 en [`.claude/skills/google-flow-operator/SKILL.md`](./.claude/skills/google-flow-operator/SKILL.md) para descubrimiento nativo en Claude Code), junto a sus referencias en [tools-and-cli-reference.md](./.agents/skills/google-flow-operator/references/tools-and-cli-reference.md) y [user-setup-and-workflows.md](./.agents/skills/google-flow-operator/references/user-setup-and-workflows.md), para el manual completo de flujos, requisitos de Chrome `9222` / `.env`, catálogo de 12 tools MCP + 8 comandos CLI, playbooks y triaje rápido.
 
 ---
 
@@ -52,14 +54,15 @@
 ### 3.4. Biomimética, Cuotas SQLite y Anti-Spam
 - **Cero paralelismo**: cola estrictamente secuencial (máximo `1` generación en curso).
 - **Biomimética**: retardos gaussianos Box-Muller (`1.2s–3.5s` entre clics/acciones, `10s–30s` de enfriamiento entre generaciones), micro-jitter de coordenadas dentro del `DOM.getBoxModel` y duración realista de pulsación.
-- **Cuotas persistentes en SQLite (`node:sqlite` WAL)**: por defecto máx. `10` generaciones/hora y `40` generaciones/día.
-- **Deduplicación léxica**: bloquea prompts con similitud Sørensen-Dice `>= 85%` dentro de la ventana reciente para prevenir bucles accidentales.
+- **Cuotas persistentes en SQLite (`node:sqlite` WAL)**: por defecto máx. `10` generaciones/hora, `40` generaciones/día y `10` upscales `1K`/`2K`/`4K` por hora (`FLOW_HOURLY_UPSCALE_LIMIT`) con enfriamiento biomimético dedicado (`18s–38s`).
+- **Descarga individual y selectiva**: revisar primero las previews `.webp` descargadas pasivamente por `flow_generate` y ejecutar `flow_asset_download` en `2K`/`4K` **solo sobre las muestras ganadoras, de forma individual** (nunca en batches continuos rápidos).
+- **Deduplicación léxica inteligente**: bloquea prompts con similitud Sørensen-Dice `>= 85%` dentro de la ventana de 15 minutos para prevenir bucles accidentales (elevando el umbral a `96%` únicamente cuando ambos prompts declaran marcadores explícitos de slide distintos, ej. `Slide 01` vs `Slide 02`).
 
 ### 3.5. Circuit Breaker Pasivo y Regla de Oro ante CAPTCHA
-- `PassiveNetworkObserver` escucha en modo solo lectura las respuestas HTTP y señales del DOM.
-- Ante HTTP `429`, `403`, redirección a `accounts.google.com`, mensaje de límite alcanzado o aparición de un desafío CAPTCHA:
+- `PassiveNetworkObserver` escucha en modo solo lectura las respuestas HTTP, señales del DOM y cuerpos completados de `batchexecute` (`Network.loadingFinished` + `Network.getResponseBody` pasivo).
+- Ante HTTP `429`, `403`, errores gRPC internos en HTTP `200` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `RESOURCE_EXHAUSTED`, `PERMISSION_DENIED`), redirección a `accounts.google.com`, mensaje de límite alcanzado o aparición de un desafío CAPTCHA:
   1. **Abre el Circuit Breaker inmediatamente** y persiste el bloqueo en SQLite.
-  2. Aborta toda operación pendiente sin reintentos automáticos.
+  2. Aborta de inmediato cualquier generación o descarga `2K`/`4K` en curso (`CircuitOpenError`) sin reintentos automáticos.
   3. Notifica al titular para intervención manual en Chrome. **Nunca** intenta resolver ni evadir un CAPTCHA.
   4. Solo se reanuda mediante autorización explícita en `flow_circuit_reset`.
 
@@ -79,7 +82,10 @@
 > - **Funcionamiento y certificación empírica**: validar que el flujo completo y las tools involucradas operen correctamente de extremo a extremo.
 > - **Robustez, seguridad y anti-baneo**: detectar fugas de secretos, puntos ciegos del Circuit Breaker, condiciones de carrera, validaciones faltantes o degradación del sigilo CDP.
 > - **Alcance y limitaciones**: identificar fricciones reales de la UI, bloqueos operativos, selectores desactualizados o capacidades desbloqueables con alto valor.
-> - **Calidad de código y coherencia documental**: detectar bugs latentes, desalineaciones entre código, `config/selectors.json`, `README.md`, `AGENTS.md`, `package.json`, `.env.example` o `mcp_config.json`, así como cualquier discrepancia o contradicción.
+> - **Calidad de código y coherencia documental**: detectar bugs latentes, desalineaciones entre código, `config/selectors.json`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `package.json`, `.env.example` o `mcp_config.json`, así como cualquier discrepancia o contradicción.
+> - **Paridad estricta y portabilidad**:
+>   - `AGENTS.md` ↔ `CLAUDE.md` y `.agents/skills/google-flow-operator/**` ↔ `.claude/skills/google-flow-operator/**` son espejos exactos 1:1. Cualquier edición en uno **debe** replicarse inmediatamente en el otro.
+>   - Toda documentación, skill y `.env.example` debe permanecer **100% agnóstica al equipo** (sin rutas locales ni nombres de usuario hardcodeados). Tanto la paridad como la portabilidad se verifican automáticamente en `pnpm run test:all` mediante `tests/docs-parity.test.ts`.
 
 ### 4.1. Mandato de Acción en Dos Niveles
 1. **Hot-Fix Justificado (Hallazgos y Limitaciones Simples)**:

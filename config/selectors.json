@@ -23,6 +23,13 @@
     "verify you are human",
     "unusual traffic"
   ],
+  "rpcErrorSignals": [
+    "PUBLIC_ERROR_UNUSUAL_ACTIVITY",
+    "RESOURCE_EXHAUSTED",
+    "PERMISSION_DENIED",
+    "RECAPTCHA_FAILED",
+    "RATE_LIMIT_EXCEEDED"
+  ],
   "controls": {
     "homeButton": {
       "role": "button",
@@ -75,17 +82,46 @@
     "uploadIngredientOption": {
       "role": "menuitem",
       "names": [
-        "Subir",
-        "Subir imagen",
+        "Subir archivo multimedia",
+        "Subir archivo...",
         "Subir archivo",
+        "Subir imagen",
+        "Subir",
         "Cargar",
         "Cargar imagen",
         "Desde el dispositivo",
         "Desde tu dispositivo",
-        "Upload",
-        "Upload image",
+        "Upload media",
+        "Upload file...",
         "Upload file",
+        "Upload image",
+        "Upload",
         "From device"
+      ]
+    },
+    "addToPromptMenuItem": {
+      "role": "menuitem",
+      "names": [
+        "Añadir a la petición",
+        "Añadir a petición",
+        "Add to prompt"
+      ]
+    },
+    "addToPromptModalButton": {
+      "role": "button",
+      "names": [
+        "Añadir a petición",
+        "Añadir a la petición",
+        "Add to prompt"
+      ]
+    },
+    "ingredientAssetsListbox": {
+      "role": "listbox",
+      "names": [
+        "Lista de recursos",
+        "Asset list",
+        "Assets list",
+        "Resource list"
       ]
     },
     "settingsTriggerButton": {
@@ -102,11 +138,11 @@
     },
     "mediaTypeImageRadio": {
       "role": "radio",
-      "names": ["Imagen", "Image"]
+      "names": ["Imagen", "Imágenes", "Image", "Images"]
     },
     "mediaTypeVideoRadio": {
       "role": "radio",
-      "names": ["Vídeo", "Video"]
+      "names": ["Vídeo", "Vídeos", "Video", "Videos"]
     },
     "aspectRatioButton": {
       "role": "button",

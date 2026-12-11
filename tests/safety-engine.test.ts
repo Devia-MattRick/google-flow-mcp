@@ -308,4 +308,126 @@ describe('Security Hot-Fix Regressions', () => {
       store.close();
     }
   });
+
+  it('enforces hourly upscale quota and persists upscale history in SQLite', async () => {
+    const store = new SqliteSafetyStore(':memory:');
+    try {
+      const liveSafety = new SafetyEngine(
+        makeTestConfig({
+          liveMutationsEnabled: true,
+          hourlyUpscaleLimit: 1,
+          minUpscaleCooldownMs: 0,
+          maxUpscaleCooldownMs: 0,
+        }),
+        store,
+      );
+
+      const prev1 = await liveSafety.runMutation({
+        toolName: 'flow_asset_download',
+        actionSummary: 'upscale 2K #0',
+        args: { assetIndex: 0, resolution: '2K' },
+        isUpscale: true,
+        upscaleMeta: { assetIndex: 0, resolution: '2K' },
+        dryRunResult: () => ({}),
+        executeLive: async () => ({ filePath: 'a.jpg' }),
+      });
+
+      const exec1 = await liveSafety.runMutation({
+        toolName: 'flow_asset_download',
+        actionSummary: 'upscale 2K #0',
+        args: {
+          assetIndex: 0,
+          resolution: '2K',
+          confirm: true,
+          mrtrState: String(prev1.mrtrState),
+          confirmationPassphrase: 'SUPER_SECRET_TEST_PASS',
+        },
+        isUpscale: true,
+        upscaleMeta: { assetIndex: 0, resolution: '2K' },
+        dryRunResult: () => ({}),
+        executeLive: async () => ({ filePath: 'a.jpg' }),
+      });
+      expect(exec1.mode).toBe('LIVE_EXECUTED');
+      expect(liveSafety.getUpscaleQuotaSnapshot().hourlyUsed).toBe(1);
+      expect(liveSafety.getUpscaleQuotaSnapshot().hourlyRemaining).toBe(0);
+
+      // Second upscale in same hour must be blocked by hourly upscale quota
+      const prev2 = await liveSafety.runMutation({
+        toolName: 'flow_asset_download',
+        actionSummary: 'upscale 2K #1',
+        args: { assetIndex: 1, resolution: '2K' },
+        isUpscale: true,
+        upscaleMeta: { assetIndex: 1, resolution: '2K' },
+        dryRunResult: () => ({}),
+        executeLive: async () => ({ filePath: 'b.jpg' }),
+      });
+      expect((prev2.eligibility as { allowed: boolean }).allowed).toBe(false);
+
+      await expect(
+        liveSafety.runMutation({
+          toolName: 'flow_asset_download',
+          actionSummary: 'upscale 2K #1',
+          args: {
+            assetIndex: 1,
+            resolution: '2K',
+            confirm: true,
+            mrtrState: String(prev2.mrtrState),
+            confirmationPassphrase: 'SUPER_SECRET_TEST_PASS',
+          },
+          isUpscale: true,
+          upscaleMeta: { assetIndex: 1, resolution: '2K' },
+          dryRunResult: () => ({}),
+          executeLive: async () => ({ filePath: 'b.jpg' }),
+        }),
+      ).rejects.toThrow('Hourly upscale quota reached');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('allows distinct carousel slides with shared boilerplate (<96%) while blocking duplicate slides (>=85%)', async () => {
+    const store = new SqliteSafetyStore(':memory:');
+    try {
+      const liveSafety = new SafetyEngine(makeTestConfig({ liveMutationsEnabled: true }), store);
+      const sharedBoilerplate =
+        'CRITICAL COMPOSITION RULES: Preserve underlying Mockup-Canvas texture, lighting, and borders. Glassmorphism Modern Cyber-Dark aesthetic with frosted acrylic panels, 1px Fresnel edges, Outfit display font, Inter regular body text, JetBrains Mono labels, cyan and violet accents, zero logos, zero Meta badges, 60px lateral margins, 150px bottom safe zone.';
+      const slide1 = `Generate Slide 01 (01 / 06) — Headline: "Una bandeja de chat no es un CRM". ${sharedBoilerplate}`;
+      const slide2 = `Generate Slide 02 (02 / 06) — Headline: "El cementerio del scroll infinito". ${sharedBoilerplate}`;
+      const slide1Dup = `Generate Slide 01 (01 / 06) — Headline: "Una bandeja de chat no es un CRM!". ${sharedBoilerplate}`;
+
+      store.recordGeneration({
+        projectId: 'p1',
+        promptHash: 'h1',
+        promptNorm: slide1.toLowerCase(),
+        configJson: '{}',
+        status: 'completed',
+      });
+
+      // Slide 02 has different marker ("slide:2" vs "slide:1") -> allowed even when ~88% similar
+      const prevSlide2 = await liveSafety.runMutation({
+        toolName: 'flow_generate',
+        actionSummary: 'gen slide 2',
+        args: { prompt: slide2 },
+        isGeneration: true,
+        promptForDedup: slide2,
+        dryRunResult: () => ({}),
+        executeLive: async () => ({}),
+      });
+      expect((prevSlide2.eligibility as { allowed: boolean }).allowed).toBe(true);
+
+      // Duplicate of Slide 01 (same marker "slide:1") -> blocked at >= 85%
+      const prevSlide1Dup = await liveSafety.runMutation({
+        toolName: 'flow_generate',
+        actionSummary: 'gen slide 1 dup',
+        args: { prompt: slide1Dup },
+        isGeneration: true,
+        promptForDedup: slide1Dup,
+        dryRunResult: () => ({}),
+        executeLive: async () => ({}),
+      });
+      expect((prevSlide1Dup.eligibility as { allowed: boolean }).allowed).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -88,19 +88,31 @@ export class FileChooserBridge {
     let unsub: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      let resolveChooserFn!: (val: { backendNodeId: number }) => void;
+      let rejectChooserFn!: (err: Error) => void;
+      let settled = false;
+
       const chooserPromise = new Promise<{ backendNodeId: number }>((resolveChooser, rejectChooser) => {
-        timer = setTimeout(() => {
-          rejectChooser(new CdpSessionError(`File chooser dialog did not open within ${timeoutMs}ms`));
-        }, timeoutMs);
+        resolveChooserFn = (val) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolveChooser(val);
+        };
+        rejectChooserFn = (err) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          rejectChooser(err);
+        };
 
         unsub = this.cdp.on('Page.fileChooserOpened', (params) => {
-          if (timer) clearTimeout(timer);
           const backendNodeId = Number(params.backendNodeId ?? 0);
           if (!backendNodeId) {
-            rejectChooser(new CdpSessionError('File chooser event missing backendNodeId'));
+            rejectChooserFn(new CdpSessionError('File chooser event missing backendNodeId'));
             return;
           }
-          resolveChooser({ backendNodeId });
+          resolveChooserFn({ backendNodeId });
         });
       });
 
@@ -108,14 +120,46 @@ export class FileChooserBridge {
       chooserPromise.catch(() => {});
 
       await triggerAction();
-      const { backendNodeId } = await chooserPromise;
 
-      await this.cdp.send('DOM.setFileInputFiles', {
-        backendNodeId,
-        files: validated,
-      });
+      // Start the file-chooser timeout AFTER triggerAction() completes so biomimetic delays don't eat the wait budget
+      if (!settled) {
+        timer = setTimeout(() => {
+          rejectChooserFn(new CdpSessionError(`File chooser dialog did not open within ${timeoutMs}ms`));
+        }, timeoutMs);
+      }
 
-      return validated;
+      try {
+        const { backendNodeId } = await chooserPromise;
+        await this.cdp.send('DOM.setFileInputFiles', {
+          backendNodeId,
+          files: validated,
+        });
+        return validated;
+      } catch (chooserErr) {
+        // Fallback: if Google Flow keeps an <input type="file"> mounted in DOM without triggering native chooser
+        try {
+          const doc = await this.cdp.send<{ root?: { nodeId?: number } }>('DOM.getDocument', { depth: 1 });
+          const rootNodeId = doc.root?.nodeId;
+          if (rootNodeId) {
+            const qRes = await this.cdp.send<{ nodeIds?: number[] }>('DOM.querySelectorAll', {
+              nodeId: rootNodeId,
+              selector: 'input[type="file"]',
+            });
+            const nodeIds = qRes.nodeIds ?? [];
+            const targetNodeId = nodeIds[nodeIds.length - 1];
+            if (targetNodeId) {
+              await this.cdp.send('DOM.setFileInputFiles', {
+                nodeId: targetNodeId,
+                files: validated,
+              });
+              return validated;
+            }
+          }
+        } catch {
+          // Fall through and throw original chooserErr
+        }
+        throw chooserErr;
+      }
     } finally {
       if (timer) {
         clearTimeout(timer);
