@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+downloads/
+.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.profile.lease
+.DS_Store
+Thumbs.db

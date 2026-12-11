@@ -1,0 +1,188 @@
+{
+  "$schema": "google-flow-selectors-v1",
+  "updatedAt": "2026-12-11",
+  "origin": "https://flow.google.com",
+  "apiOrigins": [
+    "https://flow.google.com",
+    "https://aisandbox-pa.googleapis.com",
+    "https://labs.google"
+  ],
+  "authRedirectHosts": [
+    "accounts.google.com",
+    "myaccount.google.com"
+  ],
+  "limitOrBlockPhrases": [
+    "has alcanzado el límite",
+    "límite alcanzado",
+    "inténtalo más tarde",
+    "demasiadas solicitudes",
+    "rate limit",
+    "quota exceeded",
+    "too many requests",
+    "try again later",
+    "verify you are human",
+    "unusual traffic"
+  ],
+  "controls": {
+    "homeButton": {
+      "role": "button",
+      "names": ["Inicio", "Home"]
+    },
+    "newProjectButton": {
+      "role": "button",
+      "names": ["Nuevo proyecto", "Crear proyecto", "New project", "Create project"]
+    },
+    "projectTitleHeading": {
+      "role": "heading",
+      "names": []
+    },
+    "projectTitleInput": {
+      "role": "textbox",
+      "names": ["Texto editable", "Editable text", "Nombre del proyecto", "Project name"]
+    },
+    "projectMoreOptions": {
+      "role": "button",
+      "names": ["Más opciones del proyecto", "More project options"]
+    },
+    "promptTextbox": {
+      "role": "textbox",
+      "names": [
+        "¿Qué quieres crear?",
+        "What do you want to create?",
+        "Describe what you want to create",
+        "Describe tu objetivo",
+        "Describe your goal"
+      ]
+    },
+    "addIngredientsButton": {
+      "role": "button",
+      "names": [
+        "Añadir ingredientes a ventana para peticiones",
+        "Añadir ingredientes",
+        "Add ingredients to prompt",
+        "Add ingredients"
+      ]
+    },
+    "addMediaMenuButton": {
+      "role": "button",
+      "names": [
+        "Menú para añadir contenido multimedia",
+        "Añadir archivo multimedia",
+        "Add media menu",
+        "Add media"
+      ]
+    },
+    "uploadIngredientOption": {
+      "role": "menuitem",
+      "names": [
+        "Subir",
+        "Subir imagen",
+        "Subir archivo",
+        "Cargar",
+        "Cargar imagen",
+        "Desde el dispositivo",
+        "Desde tu dispositivo",
+        "Upload",
+        "Upload image",
+        "Upload file",
+        "From device"
+      ]
+    },
+    "settingsTriggerButton": {
+      "role": "button",
+      "names": ["Activador de ajustes", "Settings trigger", "Ajustes de generación", "Generation settings"]
+    },
+    "agentModeButton": {
+      "role": "button",
+      "names": ["Agente de Flow", "Flow Agent", "Activar agente de Flow", "Enable Flow Agent"]
+    },
+    "generateButton": {
+      "role": "button",
+      "names": ["Iniciar generación", "Start generation", "Generar", "Generate"]
+    },
+    "mediaTypeImageRadio": {
+      "role": "radio",
+      "names": ["Imagen", "Image"]
+    },
+    "mediaTypeVideoRadio": {
+      "role": "radio",
+      "names": ["Vídeo", "Video"]
+    },
+    "aspectRatioButton": {
+      "role": "button",
+      "namePrefixes": ["Relación de aspecto:", "Aspect ratio:"]
+    },
+    "modelSelectorButton": {
+      "role": "button",
+      "names": ["Seleccionar familia de modelos", "Select model family", "Modelo", "Model"]
+    },
+    "resolution1KRadio": {
+      "role": "radio",
+      "names": ["1K"]
+    },
+    "resolution4KRadio": {
+      "role": "radio",
+      "names": ["4K"]
+    },
+    "reasoningLowRadio": {
+      "role": "radio",
+      "names": ["Bajo", "Low"]
+    },
+    "reasoningMediumRadio": {
+      "role": "radio",
+      "names": ["Medio", "Medium"]
+    },
+    "reasoningHighRadio": {
+      "role": "radio",
+      "names": ["Alto", "High"]
+    },
+    "countX1Radio": {
+      "role": "radio",
+      "names": ["x1"]
+    },
+    "countX2Radio": {
+      "role": "radio",
+      "names": ["x2"]
+    },
+    "countX3Radio": {
+      "role": "radio",
+      "names": ["x3"]
+    },
+    "countX4Radio": {
+      "role": "radio",
+      "names": ["x4"]
+    },
+    "libraryAllMediaButton": {
+      "role": "button",
+      "names": ["Todo el contenido multimedia", "All media"]
+    },
+    "downloadButton": {
+      "role": "button",
+      "names": ["Descargar", "Download", "Descargar imagen", "Download image", "Descargar 4K", "Download 4K"]
+    },
+    "imageRightsDialog": {
+      "role": "dialog",
+      "names": ["Derechos para usar esta imagen", "Rights to use this image"]
+    },
+    "imageRightsAcceptButton": {
+      "role": "button",
+      "names": ["Acepto", "I agree", "Accept"]
+    },
+    "assetMoreOptionsButton": {
+      "role": "button",
+      "names": ["Más opciones", "More options"]
+    },
+    "download1KOption": {
+      "role": "menuitem",
+      "names": ["1K", "Tamaño original", "Original size", "Descargar 1K", "Download 1K"]
+    },
+    "download2KOption": {
+      "role": "menuitem",
+      "names": ["2K", "Descargar 2K", "Download 2K", "Reescalado 2K", "Upscale 2K"]
+    },
+    "download4KOption": {
+      "role": "menuitem",
+      "names": ["4K", "Descargar 4K", "Download 4K", "Reescalado 4K", "Upscale 4K"]
+    }
+  }
+}
