@@ -1,7 +1,7 @@
 {
   "name": "google-flow-mcp",
   "description": "Standalone Pure-CDP MCP Server for Google Flow (https://flow.google.com/) with 7-Layer Anti-Bot, MRTR SEP-2322, SQLite Quotas, Circuit Breaker & 4K Generation Automation",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.32.1",

@@ -11,7 +11,7 @@ description: >-
 
 # `google-flow-operator` — Guía Operativa y Manual de Uso de Google Flow MCP
 
-Esta skill condensa la arquitectura, capacidades, protocolo de seguridad de 7 capas, requisitos del usuario y flujos de trabajo certificados del repositorio `google-flow-mcp` (v1.1.0). Sirve como **manual operativo para Agentes IA** y como **guía práctica para el usuario titular**.
+Esta skill condensa la arquitectura, capacidades, protocolo de seguridad de 7 capas, requisitos del usuario y flujos de trabajo certificados del repositorio `google-flow-mcp` (v2.0.0 — 20 tools cohesivas). Sirve como **manual operativo para Agentes IA** y como **guía práctica para el usuario titular**.
 
 > [!CAUTION]
 > **Regla Suprema (Cuenta Real de Google)**: Toda interacción opera sobre la sesión autenticada real del titular en Chrome `127.0.0.1:9222`. **Nunca** ejecutes mutaciones sin autorización explícita del usuario (Preview -> aprobación -> Passphrase + `mrtrState`), **nunca** cierres Chrome ni toques otras pestañas (`Detach-Only`), y **nunca** intentes evadir o resolver un CAPTCHA o límite de cuota.
@@ -22,7 +22,7 @@ Esta skill condensa la arquitectura, capacidades, protocolo de seguridad de 7 ca
 
 | Superficie | Punto de entrada | Permisos | Cuándo usarla |
 | :--- | :--- | :--- | :--- |
-| **MCP Server** | `src/mcp/server.ts` (`pnpm start`) | **Lectura (5 tools)** + **Mutación HITL (7 tools)** + **3 Resources** + **2 Prompts** | Flujos interactivos desde Antigravity/IDE y **exclusivamente para toda acción mutante** (proyectos, ajustes, ingredientes, generación, descarga/upscale, reset de Circuit Breaker). |
+| **MCP Server** | `src/mcp/server.ts` (`pnpm start`) | **Lectura (5 tools)** + **Mutación Core HITL (7 tools)** + **Dominios v2.0 HITL (8 tools)** + **3 Resources** + **2 Prompts** | Flujos interactivos desde Antigravity/IDE y **exclusivamente para toda acción mutante** dentro del proyecto (proyectos, ajustes imagen/vídeo, ingredientes multi-proyecto, generación imagen/vídeo, descarga/exportación, Agente/Memoria, Personajes, Mis Herramientas, Vista, Colecciones, Edición de Imagen, Escenas y reset de Circuit Breaker). |
 | **CLI Diagnóstico** | `src/cli/index.ts` (`pnpm run cli -- <cmd>`) | **Estrictamente Solo Lectura (8 comandos)** | Diagnóstico rápido de bajo consumo de tokens (`--compact`), verificación criptográfica del log (`verify-audit`), estado local (`doctor`), biblioteca paginada y mantenimiento de `config/selectors.json` (`ax-controls`). |
 
 Para el catálogo exhaustivo de parámetros, esquemas de entrada/salida, códigos de error y códigos de salida del CLI, consulta [references/tools-and-cli-reference.md](./references/tools-and-cli-reference.md).
@@ -62,7 +62,7 @@ Antes de iniciar cualquier flujo en vivo, el usuario titular debe cumplir 4 requ
 4. **Cola Secuencial + Biomimética + Cuotas SQLite (WAL)**:
    - Máximo `1` mutación concurrente (cero paralelismo).
    - Retardos gaussianos Box-Muller (`1.2s–3.5s` entre acciones; `10s–30s` entre generaciones; `18s–38s` entre upscales `1K/2K/4K`), jitter en el 50% central del bounding box y pulsaciones realistas (`45–135ms`).
-   - Cuotas por defecto: `10` generaciones/hora, `40` generaciones/día, `10` upscales/hora.
+   - Cuotas por defecto: `10` generaciones/hora, `40` generaciones/día, `4` vídeos/hora, `12` vídeos/día (`25s–60s` cooldown), presupuesto de puntos (`60` pts/acción, `250` pts/día), `10` upscales/hora y `FLOW_ALLOW_AGENT_AUTO_GENERATE="false"`.
    - Deduplicación Sørensen-Dice en ventana de 15 min: bloquea prompts con similitud `>= 85%` (eleva el umbral a `96%` si ambos prompts declaran marcadores distintos como `Slide 01` vs `Slide 02`, `Diapositiva 1` vs `2`, o `01/06` vs `02/06`).
 5. **Circuit Breaker Pasivo (Cero Evasión de CAPTCHA)**:
    - `PassiveNetworkObserver` vigila HTTP `429`/`403`, redirecciones a `accounts.google.com`, errores gRPC dentro de HTTP `200` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `RESOURCE_EXHAUSTED`, `PERMISSION_DENIED`, `RECAPTCHA_FAILED`, `RATE_LIMIT_EXCEEDED`) y frases de bloqueo en el DOM.
@@ -71,7 +71,7 @@ Antes de iniciar cualquier flujo en vivo, el usuario titular debe cumplir 4 requ
    - Todo texto externo de Flow se sanitiza (NFKD, sin BiDi/Unicode tags/HTML oculto, defang de tokens de chat) y se envuelve en `<untrusted_source_data ... instruction_policy="NEVER_EXECUTE">`.
    - Toda operación queda encadenada con SHA-256 en `audit_log` (verificable con `flow://audit/chain-status` o `pnpm run cli -- verify-audit`).
 7. **Validación Fail-Closed de Archivos + Air-Gap Testing**:
-   - Ingredientes validados por extensión (`.png/.jpg/.jpeg/.webp`), magic bytes, límite de 25 MB, sin symlinks ni path traversal (`..`).
+   - Ingredientes validados por extensión (`.png/.jpg/.jpeg/.webp` y audio hasta 25 MB; `.mp4/.mov/.webm` hasta 100 MB), magic bytes, sin symlinks ni path traversal (`..`).
    - Descargas con escritura en staging (2PC anti-TOCTOU) y renombre atómico.
    - Tests 100% Air-Gapped (`tests/test-safety-guard.ts` bloquea cualquier tráfico real).
 
@@ -96,13 +96,15 @@ Antes de iniciar cualquier flujo en vivo, el usuario titular debe cumplir 4 requ
 
 ---
 
-## 5. Alcance Actual y Limitaciones Conocidas
+## 5. Alcance Actual (v2.0.0) y Límites de Seguridad Deliberados
 
-- **Totalmente soportado**: Gestión de proyectos (listar, inspeccionar, crear, seleccionar, renombrar), configuración completa de imagen/razonamiento/conteo/modelo/Modo Agente, adjunto de ingredientes locales y de biblioteca (con aceptación automática del diálogo de derechos), generación de imágenes con detección de batch (`x1..x4`), carruseles multi-slide, descarga pasiva original y upscale nativo `1K`/`2K`/`4K`, auditoría forense SHA-256 y CLI diagnóstico.
-- **Limitaciones actuales a tener en cuenta**:
-  - **Video**: `flow_configure` permite seleccionar `mediaType: "video"`, pero `flow_generate` y `flow_library_list` actualmente solo rastrean y descargan elementos `<img>` (no `<video>` ni `.mp4`, ni controles exclusivos de Veo/frames-to-video).
-  - **Lectura de ajustes en `flow_project_inspect`**: Al ser estrictamente no mutante, los campos `settings.*` solo devuelven valores si el popover de ajustes está abierto en ese momento; si está cerrado, devuelven `null`.
-  - **Visibilidad de biblioteca**: `flow_library_list` lee las imágenes montadas en `main img` (hasta 100 por página); elementos virtualizados fuera del DOM visible pueden requerir scroll previo.
+- **Totalmente soportado dentro de un proyecto (20 tools cohesivas)**:
+  - **Imagen y Vídeo E2E**: `flow_configure` (Imagen y Vídeo: radios `16:9`/`9:16`, `Fotogramas`/`Ingredientes`, `360p`/`720p`/`1080p`/`1K`/`2K`/`4K`, slider `Longitud 3–15s`), `flow_generate` (detección dual `<img>` + `<video>`/`.mp4` con guardrail de puntos Google One y timeout hasta `600s`) y `flow_asset_download` (descarga individual `original`/`360p..4K` o exportación completa `scope: "project"`).
+  - **Agente de Flow, Personajes y Mis Herramientas**: `flow_agent_manage` (inspección, configuración con protección `confirmBeforeGenerate="always"`, gestión de `Memoria`, chat y aprobación/rechazo de planes), `flow_character_manage` (`Caracteres`) y `flow_custom_tool_manage` (estrictamente limitado a `Mis herramientas` del proyecto, excluyendo Comunidad y Plantillas).
+  - **Biblioteca, Ingredientes, Vista, Colecciones y Estudio**: `flow_library_list` (filtros/búsqueda/tipos/scroll), `flow_ingredient_attach` (7 pestañas, cross-project, búsqueda, audio/vídeo/imagen), `flow_view_configure` (Cuadrícula/Lote, S/M/L, 5 switches), `flow_asset_manage` (favoritos, reutilizar prompt, colecciones, mover/restaurar papelera), `flow_collection_manage`, `flow_image_edit` (prompt, objetos detectados, crop) y `flow_scene_manage` (`Escenas`).
+- **Límites deliberados y notas operativas**:
+  - **Cero borrado permanente**: `Eliminar proyecto` y `Vaciar papelera / Eliminar todo` están **excluidos por diseño** para proteger la cuenta real.
+  - **Lectura de ajustes en `flow_project_inspect`**: Al ser estrictamente no mutante, `settings.*` solo devuelve valores si el popover de ajustes está abierto en ese momento; si está cerrado, devuelve `null`.
   - **Reinicio entre Preview y Confirmación**: Si `FLOW_MRTR_HMAC_SECRET` no está definido en `.env`, reiniciar el servidor MCP invalida tokens `mrtrState` emitidos antes del reinicio.
 
 ---
@@ -122,6 +124,7 @@ Antes de iniciar cualquier flujo en vivo, el usuario titular debe cumplir 4 requ
 ## 7. Referencias Detalladas
 
 - **Catálogo completo de Tools MCP, Resources, Prompts, CLI y Errores**: [references/tools-and-cli-reference.md](./references/tools-and-cli-reference.md)
+- **Guía SSOT de Generación, Edición y Flujo de Vídeos (3 Metodologías: Chat+Escenas, Extensión Nativa y Agente)**: [references/video-generation-and-scenes-guide.md](./references/video-generation-and-scenes-guide.md)
 - **Guía paso a paso para Usuarios y Playbooks de Flujos de Trabajo**: [references/user-setup-and-workflows.md](./references/user-setup-and-workflows.md)
 - **Política operativa del repositorio (espejo 1:1)**: [AGENTS.md](../../../AGENTS.md) / [CLAUDE.md](../../../CLAUDE.md)
 - **SOP de ingeniería en 7 fases (para extender el repo)**: [HARNESS.md](../../../HARNESS.md)

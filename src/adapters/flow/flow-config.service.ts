@@ -31,10 +31,12 @@ export class FlowConfigService {
 
     const needsPopover =
       config.mediaType !== undefined ||
+      config.videoMode !== undefined ||
       config.aspectRatio !== undefined ||
       config.model !== undefined ||
       config.resolution !== undefined ||
       config.reasoning !== undefined ||
+      config.durationSeconds !== undefined ||
       config.count !== undefined;
 
     const toggleAgentMode = async (desired: boolean) => {
@@ -85,24 +87,58 @@ export class FlowConfigService {
           applied.mediaType = config.mediaType;
         }
 
-        if (config.aspectRatio) {
-          const btnSel = c.aspectRatioButton;
-          if (!btnSel) throw new SelectorNotFoundError('Missing aspectRatioButton in selectors.json');
-          const btn = await ctx.ax.waitFor(btnSel, 5000);
-          if (!btn.name.includes(config.aspectRatio)) {
-            await ctx.ax.clickNode(btn);
-            await this.pacer.pauseBetweenActions(500, 1200);
-            const option =
-              (await ctx.ax.findByRoleAndText('menuitem', config.aspectRatio)) ??
-              (await ctx.ax.findByRoleAndText('menuitemradio', config.aspectRatio)) ??
-              (await ctx.ax.findByRoleAndText('option', config.aspectRatio));
-            if (!option) {
-              throw new SelectorNotFoundError(`Aspect ratio option '${config.aspectRatio}' not found in menu`);
-            }
-            await ctx.ax.clickNode(option);
-            await this.pacer.pauseBetweenActions(600, 1400);
+        if (config.videoMode) {
+          const sel =
+            config.videoMode === 'frames' ? c.videoModeFramesRadio : c.videoModeIngredientsRadio;
+          const fallbackNames =
+            config.videoMode === 'frames' ? ['Fotogramas', 'Frames'] : ['Ingredientes', 'Ingredients'];
+          const node =
+            (sel ? await ctx.ax.findOne(sel) : null) ??
+            (await ctx.ax.findByAnyRoleAndNames(['radio', 'tab', 'button'], fallbackNames));
+          if (!node) {
+            throw new SelectorNotFoundError(`Video mode option '${config.videoMode}' not found in settings popover`);
           }
-          applied.aspectRatio = config.aspectRatio;
+          if (!node.checked && !node.pressed) {
+            await ctx.ax.clickNode(node);
+            await this.pacer.pauseBetweenActions(500, 1200);
+          }
+          applied.videoMode = config.videoMode;
+        }
+
+        if (config.aspectRatio) {
+          // Video mode uses direct 16:9 / 9:16 radios; Image mode uses an aspect ratio dropdown button
+          const directRadio =
+            config.aspectRatio === '16:9' && c.aspect16x9Radio
+              ? await ctx.ax.findOne(c.aspect16x9Radio)
+              : config.aspectRatio === '9:16' && c.aspect9x16Radio
+                ? await ctx.ax.findOne(c.aspect9x16Radio)
+                : await ctx.ax.findByRoleAndText('radio', config.aspectRatio);
+
+          if (directRadio) {
+            if (!directRadio.checked) {
+              await ctx.ax.clickNode(directRadio);
+              await this.pacer.pauseBetweenActions(500, 1100);
+            }
+            applied.aspectRatio = config.aspectRatio;
+          } else {
+            const btnSel = c.aspectRatioButton;
+            if (!btnSel) throw new SelectorNotFoundError('Missing aspectRatioButton in selectors.json');
+            const btn = await ctx.ax.waitFor(btnSel, 5000);
+            if (!btn.name.includes(config.aspectRatio)) {
+              await ctx.ax.clickNode(btn);
+              await this.pacer.pauseBetweenActions(500, 1200);
+              const option =
+                (await ctx.ax.findByRoleAndText('menuitem', config.aspectRatio)) ??
+                (await ctx.ax.findByRoleAndText('menuitemradio', config.aspectRatio)) ??
+                (await ctx.ax.findByRoleAndText('option', config.aspectRatio));
+              if (!option) {
+                throw new SelectorNotFoundError(`Aspect ratio option '${config.aspectRatio}' not found in menu`);
+              }
+              await ctx.ax.clickNode(option);
+              await this.pacer.pauseBetweenActions(600, 1400);
+            }
+            applied.aspectRatio = config.aspectRatio;
+          }
         }
 
         if (config.model) {
@@ -129,14 +165,68 @@ export class FlowConfigService {
         }
 
         if (config.resolution) {
-          const sel = config.resolution === '4K' ? c.resolution4KRadio : c.resolution1KRadio;
-          if (!sel) throw new SelectorNotFoundError(`Missing selector for resolution=${config.resolution}`);
-          const node = await ctx.ax.waitFor(sel, 5000);
+          const resMap = {
+            '360p': c.resolution360pRadio,
+            '720p': c.resolution720pRadio,
+            '1080p': c.resolution1080pRadio,
+            '1K': c.resolution1KRadio,
+            '2K': c.resolution2KRadio,
+            '4K': c.resolution4KRadio,
+          };
+          const sel = resMap[config.resolution];
+          const node =
+            (sel ? await ctx.ax.findOne(sel) : null) ??
+            (await ctx.ax.findByRoleAndText('radio', config.resolution));
+          if (!node) {
+            throw new SelectorNotFoundError(`Resolution option '${config.resolution}' not found in settings popover`);
+          }
           if (!node.checked) {
             await ctx.ax.clickNode(node);
             await this.pacer.pauseBetweenActions(600, 1400);
           }
           applied.resolution = config.resolution;
+        }
+
+        if (config.durationSeconds !== undefined) {
+          const clampedSec = Math.max(3, Math.min(15, Math.round(config.durationSeconds)));
+          const targetStep = clampedSec - 3; // Slider range 0..12 maps to 3s..15s
+          const sliderSel = c.durationSlider;
+          const slider =
+            (sliderSel ? await ctx.ax.findOne(sliderSel) : null) ??
+            (await ctx.ax.findByRoleAndText('slider', 'Longitud')) ??
+            (await ctx.ax.findByRoleAndText('slider', 'Duration'));
+          if (!slider) {
+            throw new SelectorNotFoundError('Video duration slider ("Longitud") not found in settings popover');
+          }
+          await ctx.ax.clickNode(slider);
+          await ctx.cdp.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Home',
+            code: 'Home',
+            windowsVirtualKeyCode: 36,
+          });
+          await ctx.cdp.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Home',
+            code: 'Home',
+            windowsVirtualKeyCode: 36,
+          });
+          for (let step = 0; step < targetStep; step++) {
+            await ctx.cdp.send('Input.dispatchKeyEvent', {
+              type: 'keyDown',
+              key: 'ArrowRight',
+              code: 'ArrowRight',
+              windowsVirtualKeyCode: 39,
+            });
+            await ctx.cdp.send('Input.dispatchKeyEvent', {
+              type: 'keyUp',
+              key: 'ArrowRight',
+              code: 'ArrowRight',
+              windowsVirtualKeyCode: 39,
+            });
+          }
+          await this.pacer.pauseBetweenActions(400, 900);
+          applied.durationSeconds = clampedSec;
         }
 
         if (config.reasoning) {
@@ -170,6 +260,20 @@ export class FlowConfigService {
             await this.pacer.pauseBetweenActions(600, 1400);
           }
           applied.count = config.count;
+        }
+
+        // Capture estimated points cost before closing the popover
+        try {
+          const ptsRes = await ctx.cdp.send<{ result?: { value?: string } }>('Runtime.evaluate', {
+            expression: `(document.body?.innerText || '').slice(0, 4000)`,
+            returnByValue: true,
+          });
+          const match = (ptsRes.result?.value ?? '').match(/(?:consumirá|will use|uses)\s+(\d+)\s+(?:puntos|credits|points)/i);
+          if (match?.[1]) {
+            applied.estimatedPoints = Number.parseInt(match[1], 10);
+          }
+        } catch {
+          // Non-fatal
         }
       } finally {
         // Close settings popover cleanly ONLY if it is still open (never re-open a closed popover)

@@ -29,6 +29,7 @@ export class PassiveNetworkObserver {
   private unsubRequest: (() => void) | null = null;
   private unsubFrameNav: (() => void) | null = null;
   private readonly observedImages: ObservedImageAsset[] = [];
+  private readonly observedVideos: ObservedImageAsset[] = [];
   private readonly pendingRpcRequests = new Map<string, string>();
   private lastApiMutationAt: number | null = null;
 
@@ -110,7 +111,7 @@ export class PassiveNetworkObserver {
         }
       }
 
-      // 3. Passively record generated high-res image URLs
+      // 3. Passively record generated high-res image & video URLs
       if (
         status === 200 &&
         mimeType.startsWith('image/') &&
@@ -120,6 +121,17 @@ export class PassiveNetworkObserver {
           requestId,
           url,
           mimeType,
+          observedAt: Date.now(),
+        });
+      } else if (
+        (status === 200 || status === 206) &&
+        (mimeType.startsWith('video/') || /\.mp4(?:\?|$)/i.test(url)) &&
+        (url.includes('googleusercontent.com') || url.includes('storage.googleapis.com') || url.includes('flow.google.com'))
+      ) {
+        this.observedVideos.push({
+          requestId,
+          url,
+          mimeType: mimeType || 'video/mp4',
           observedAt: Date.now(),
         });
       }
@@ -201,6 +213,20 @@ export class PassiveNetworkObserver {
       }
     }
     return undefined;
+  }
+
+  public findObservedVideoByUrl(url: string): ObservedImageAsset | undefined {
+    for (let i = this.observedVideos.length - 1; i >= 0; i--) {
+      const item = this.observedVideos[i];
+      if (item && item.url === url) {
+        return item;
+      }
+    }
+    return undefined;
+  }
+
+  public getObservedVideosSince(sinceMs: number): ObservedImageAsset[] {
+    return this.observedVideos.filter((v) => v.observedAt >= sinceMs);
   }
 
   public getLastApiMutationAt(): number | null {

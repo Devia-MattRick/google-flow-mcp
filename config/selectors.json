@@ -1,6 +1,6 @@
 {
   "$schema": "google-flow-selectors-v1",
-  "updatedAt": "2026-12-11",
+  "updatedAt": "2026-12-12",
   "origin": "https://flow.google.com",
   "apiOrigins": [
     "https://flow.google.com",
@@ -58,7 +58,11 @@
         "What do you want to create?",
         "Describe what you want to create",
         "Describe tu objetivo",
-        "Describe your goal"
+        "Describe your goal",
+        "Describe cómo editar este vídeo…",
+        "Describe cómo editar este vídeo",
+        "Describe how to edit this video…",
+        "Describe how to edit this video"
       ]
     },
     "addIngredientsButton": {
@@ -194,7 +198,7 @@
     },
     "downloadButton": {
       "role": "button",
-      "names": ["Descargar", "Download", "Descargar imagen", "Download image", "Descargar 4K", "Download 4K"]
+      "names": ["Descargar", "Download", "Descargar imagen", "Download image", "Descargar 4K", "Download 4K", "Descargar contenido multimedia", "Download media", "Descargar escena", "Download scene"]
     },
     "imageRightsDialog": {
       "role": "dialog",
@@ -219,6 +223,170 @@
     "download4KOption": {
       "role": "menuitem",
       "names": ["4K", "Descargar 4K", "Download 4K", "Reescalado 4K", "Upscale 4K"]
+    },
+    "newCollectionMenuItem": {
+      "role": "menuitem",
+      "names": ["Nueva colección", "New collection"]
+    },
+    "createCharacterMenuItem": {
+      "role": "menuitem",
+      "names": ["Crear personaje", "Create character"]
+    },
+    "newSceneMenuItem": {
+      "role": "menuitem",
+      "names": ["Nueva escena", "New scene"]
+    },
+    "viewSettingsButton": {
+      "role": "button",
+      "names": ["Ajustes", "Ver ajustes", "Settings", "View settings"]
+    },
+    "viewModeGridRadio": {
+      "role": "radio",
+      "names": ["Cuadrícula", "Grid"]
+    },
+    "viewModeBatchRadio": {
+      "role": "radio",
+      "names": ["Lote", "Batch"]
+    },
+    "gridSizeSRadio": {
+      "role": "radio",
+      "names": ["S"]
+    },
+    "gridSizeMRadio": {
+      "role": "radio",
+      "names": ["M"]
+    },
+    "gridSizeLRadio": {
+      "role": "radio",
+      "names": ["L"]
+    },
+    "switchHoverSound": {
+      "role": "switch",
+      "names": ["Interruptor de Sonido al colocar el cursor sobre un elemento", "Sonido al colocar el cursor sobre un elemento", "Sound on hover"]
+    },
+    "switchSilentVideos": {
+      "role": "switch",
+      "names": ["Interruptor de Proporcionar vídeos silenciosos", "Proporcionar vídeos silenciosos", "Provide silent videos", "Silent videos"]
+    },
+    "switchTileDetails": {
+      "role": "switch",
+      "names": ["Interruptor de Mostrar detalles del recuadro", "Mostrar detalles del recuadro", "Show tile details"]
+    },
+    "switchClearPrompt": {
+      "role": "switch",
+      "names": ["Interruptor de Borrar petición al enviar", "Borrar petición al enviar", "Clear prompt on submit"]
+    },
+    "switchObjectDetection": {
+      "role": "switch",
+      "names": ["Interruptor de Detección de objetos", "Detección de objetos", "Object detection"]
+    },
+    "videoModeFramesRadio": {
+      "role": "radio",
+      "names": ["Fotogramas", "Frames"]
+    },
+    "videoModeIngredientsRadio": {
+      "role": "radio",
+      "names": ["Ingredientes", "Ingredients"]
+    },
+    "aspect16x9Radio": {
+      "role": "radio",
+      "names": ["16:9"]
+    },
+    "aspect9x16Radio": {
+      "role": "radio",
+      "names": ["9:16"]
+    },
+    "resolution360pRadio": {
+      "role": "radio",
+      "namePrefixes": ["360p"]
+    },
+    "resolution720pRadio": {
+      "role": "radio",
+      "namePrefixes": ["720p"]
+    },
+    "resolution1080pRadio": {
+      "role": "radio",
+      "namePrefixes": ["1080p"]
+    },
+    "resolution2KRadio": {
+      "role": "radio",
+      "namePrefixes": ["2K"]
+    },
+    "durationSlider": {
+      "role": "slider",
+      "names": ["Longitud", "Length", "Duration", "Duración"]
+    },
+    "charactersNavButton": {
+      "role": "button",
+      "names": ["Caracteres", "Personajes", "Characters"]
+    },
+    "scenesNavButton": {
+      "role": "button",
+      "names": ["Escenas", "Scenes"]
+    },
+    "createCollectionButton": {
+      "role": "button",
+      "names": ["Crear colección", "Create collection"]
+    },
+    "toolsNavLink": {
+      "role": "link",
+      "namePrefixes": ["Herramientas", "Tools"]
+    },
+    "createToolButton": {
+      "role": "button",
+      "names": ["Crear herramienta", "Create tool"]
+    },
+    "myToolsRadio": {
+      "role": "radio",
+      "names": ["Mis herramientas", "My tools"]
+    },
+    "createNewToolButton": {
+      "role": "button",
+      "names": ["Crear nuevo", "Create new"]
+    },
+    "trashNavLink": {
+      "role": "link",
+      "names": ["Papelera", "Trash"]
+    },
+    "restoreAllTrashButton": {
+      "role": "button",
+      "names": ["Restaurar todo", "Restore all"]
+    },
+    "downloadProjectMenuItem": {
+      "role": "menuitem",
+      "names": ["Descargar proyecto", "Download project"]
+    },
+    "agentSettingsButton": {
+      "role": "button",
+      "names": ["Configuración del agente", "Ajustes del agente", "Agent settings"]
+    },
+    "agentConfirmAlwaysRadio": {
+      "role": "radio",
+      "namePrefixes": ["Siempre", "Always"]
+    },
+    "agentConfirmNeverRadio": {
+      "role": "radio",
+      "namePrefixes": ["Nunca", "Never"]
+    },
+    "agentMemoryAddButton": {
+      "role": "button",
+      "names": ["Añadir nueva", "Add new"]
+    },
+    "filterSortButton": {
+      "role": "button",
+      "names": ["Opciones de filtrado y ordenación", "Filter and sort options"]
+    },
+    "searchProjectTextbox": {
+      "role": "textbox",
+      "names": ["Buscar", "Search"]
+    },
+    "ingredientProjectCombobox": {
+      "role": "combobox",
+      "names": ["Seleccionar proyecto", "Select project"]
+    },
+    "ingredientSearchTextbox": {
+      "role": "textbox",
+      "names": ["Buscar recursos", "Search assets", "Search resources"]
     }
   }
 }

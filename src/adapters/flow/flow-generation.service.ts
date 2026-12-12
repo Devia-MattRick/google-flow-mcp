@@ -7,10 +7,17 @@ import type { FlowSessionContext } from './flow-session.runner.js';
 import { FlowLibraryService, resolveSafeDownloadDir } from './flow-library.service.js';
 import { FlowProjectService } from './flow-project.service.js';
 
+export type IngredientTab = 'all' | 'images' | 'videos' | 'voices' | 'characters' | 'avatars' | 'uploads';
+
 export interface AttachIngredientsOptions {
   filePaths?: string[];
   assetIndex?: number;
   assetQuery?: string;
+  tab?: IngredientTab;
+  sourceProjectName?: string;
+  searchQuery?: string;
+  frameSlot?: 'ingredient' | 'start_frame' | 'end_frame';
+  clearExisting?: boolean;
   acceptRightsDialog?: boolean;
 }
 
@@ -94,7 +101,13 @@ export class FlowGenerationService {
 
   private async attachExistingLibraryAsset(
     ctx: FlowSessionContext,
-    opts: { assetIndex?: number; assetQuery?: string },
+    opts: {
+      assetIndex?: number;
+      assetQuery?: string;
+      tab?: IngredientTab;
+      sourceProjectName?: string;
+      searchQuery?: string;
+    },
   ): Promise<{
     method: 'card_menu_add_to_prompt' | 'ingredient_modal_add_to_prompt';
     assetIndex?: number;
@@ -112,8 +125,10 @@ export class FlowGenerationService {
       'Add to prompt',
     ];
 
-    // Route 1: Direct card "Más opciones" (⋮) -> "Añadir a la petición" when assetIndex is provided without assetQuery
-    if (opts.assetIndex !== undefined && !opts.assetQuery) {
+    const needsModalFeatures = Boolean(opts.tab || opts.sourceProjectName || opts.searchQuery);
+
+    // Route 1: Direct card "Más opciones" (⋮) -> "Añadir a la petición" when assetIndex is provided without modal filters
+    if (opts.assetIndex !== undefined && !opts.assetQuery && !needsModalFeatures) {
       try {
         await ctx.ax.dismissOverlaysIfAny();
         await this.clickCardMoreOptions(ctx, opts.assetIndex);
@@ -156,6 +171,56 @@ export class FlowGenerationService {
     await this.safety.pacer.pauseBetweenActions(450, 900);
 
     try {
+      // Optional cross-project selection inside the Ingredient modal
+      if (opts.sourceProjectName?.trim()) {
+        const projComboSel = ctx.selectors.controls.ingredientProjectCombobox;
+        const projCombo =
+          (projComboSel ? await ctx.ax.findOne(projComboSel) : null) ??
+          (await ctx.ax.findByAnyRoleAndNames(['combobox', 'button'], ['Seleccionar proyecto', 'Select project']));
+        if (projCombo) {
+          await ctx.ax.clickNode(projCombo);
+          await this.safety.pacer.pauseBetweenActions(350, 750);
+          const projOption =
+            (await ctx.ax.findByRoleAndText('option', opts.sourceProjectName.trim())) ??
+            (await ctx.ax.findByRoleAndText('menuitem', opts.sourceProjectName.trim()));
+          if (projOption) {
+            await ctx.ax.clickNode(projOption);
+            await this.safety.pacer.pauseBetweenActions(450, 900);
+          }
+        }
+      }
+
+      // Optional tab selection (7 tabs: Todo, Imágenes, Vídeos, Voces, Caracteres, Avatares, Subidas)
+      if (opts.tab) {
+        const tabLabels: Record<IngredientTab, string[]> = {
+          all: ['Todo', 'All'],
+          images: ['Imágenes', 'Images'],
+          videos: ['Vídeos', 'Videos'],
+          voices: ['Voces', 'Voices'],
+          characters: ['Caracteres', 'Personajes', 'Characters'],
+          avatars: ['Avatares', 'Avatars'],
+          uploads: ['Subidas', 'Uploads'],
+        };
+        const tabNode = await ctx.ax.findByAnyRoleAndNames(['tab', 'button'], tabLabels[opts.tab]);
+        if (tabNode) {
+          await ctx.ax.clickNode(tabNode);
+          await this.safety.pacer.pauseBetweenActions(350, 750);
+        }
+      }
+
+      // Optional native modal search ("Buscar recursos")
+      if (opts.searchQuery?.trim()) {
+        const searchSel = ctx.selectors.controls.ingredientSearchTextbox;
+        const searchBox =
+          (searchSel ? await ctx.ax.findOne(searchSel) : null) ??
+          (await ctx.ax.findByAnyRoleAndNames(['textbox'], ['Buscar recursos', 'Search assets', 'Search resources']));
+        if (searchBox) {
+          await ctx.ax.clickNode(searchBox);
+          await ctx.cdp.send('Input.insertText', { text: opts.searchQuery.trim() });
+          await this.safety.pacer.pauseBetweenActions(450, 900);
+        }
+      }
+
       const deadline = Date.now() + (this.config.isTestEnv ? 400 : 4500);
       let options: Awaited<ReturnType<typeof ctx.ax.getAXNodes>> = [];
       while (Date.now() < deadline) {
@@ -244,10 +309,23 @@ export class FlowGenerationService {
     let attachedLibraryAsset: AttachIngredientsResult['attachedLibraryAsset'];
     let attachedFiles: string[] = [];
 
-    if (opts.assetIndex !== undefined || opts.assetQuery) {
+    if (opts.clearExisting) {
+      const removeBtns = (await ctx.ax.getAXNodes()).filter(
+        (n) => n.role === 'button' && /quitar ingrediente|eliminar ingrediente|remove ingredient|clear ingredient/i.test(n.name),
+      );
+      for (const btn of removeBtns) {
+        await ctx.ax.clickNode(btn);
+        await this.safety.pacer.pauseBetweenActions(250, 500);
+      }
+    }
+
+    if (opts.assetIndex !== undefined || opts.assetQuery || opts.tab || opts.sourceProjectName || opts.searchQuery) {
       attachedLibraryAsset = await this.attachExistingLibraryAsset(ctx, {
         assetIndex: opts.assetIndex,
         assetQuery: opts.assetQuery,
+        tab: opts.tab,
+        sourceProjectName: opts.sourceProjectName,
+        searchQuery: opts.searchQuery,
       });
     }
 
@@ -398,6 +476,7 @@ export class FlowGenerationService {
     ctx: FlowSessionContext,
     params: {
       prompt: string;
+      mediaType?: 'image' | 'video';
       waitForCompletion?: boolean;
       timeoutSeconds?: number;
       downloadDir?: string;
@@ -405,12 +484,18 @@ export class FlowGenerationService {
       pollIntervalMs?: number;
       quietWindowMs?: number;
       dispatchVerifyTimeoutMs?: number;
-      onDispatched?: (projectId: string | null) => void;
+      onDispatched?: (projectId: string | null, pointsCost?: number) => void;
     },
   ): Promise<Record<string, unknown>> {
     await ctx.ax.dismissOverlaysIfAny();
 
     const beforeInspection = await this.projects.inspectCurrentProject(ctx);
+    const resolvedMediaType = params.mediaType ?? beforeInspection.settings.mediaType ?? 'image';
+    const estimatedPoints = beforeInspection.estimatedPointsValue ?? 0;
+    if (estimatedPoints > 0) {
+      this.safety.assertPointsBudget(estimatedPoints);
+    }
+
     const beforeLibrary = await this.library.listLibraryAssets(ctx);
     const beforeUrls = new Set(beforeLibrary.assets.map((a) => a.src).filter(Boolean));
 
@@ -450,19 +535,23 @@ export class FlowGenerationService {
     }
 
     // Notify SafetyEngine only once dispatch is objectively verified
-    params.onDispatched?.(beforeInspection.projectId);
+    params.onDispatched?.(beforeInspection.projectId, estimatedPoints);
 
     const waitForCompletion = params.waitForCompletion ?? true;
     if (!waitForCompletion) {
       return {
         projectId: beforeInspection.projectId,
+        mediaType: resolvedMediaType,
+        pointsCost: estimatedPoints,
         dispatched: true,
         waited: false,
         charCount: promptResult.charCount,
       };
     }
 
-    const timeoutMs = Math.max(1_000, Math.min(240_000, (params.timeoutSeconds ?? 120) * 1000));
+    const maxTimeoutMs = resolvedMediaType === 'video' ? 600_000 : 240_000;
+    const defaultTimeoutSec = resolvedMediaType === 'video' ? 300 : 120;
+    const timeoutMs = Math.max(1_000, Math.min(maxTimeoutMs, (params.timeoutSeconds ?? defaultTimeoutSec) * 1000));
     const pollIntervalMs = params.pollIntervalMs ?? 2500;
     const quietWindowMs = params.quietWindowMs ?? 4000;
     const deadline = Date.now() + timeoutMs;
@@ -507,6 +596,13 @@ export class FlowGenerationService {
           newAssetUrls.add(asset.src);
         }
       }
+      if (resolvedMediaType === 'video') {
+        for (const vid of ctx.observer.getObservedVideosSince(startedAt)) {
+          if (vid.url && !beforeUrls.has(vid.url)) {
+            newAssetUrls.add(vid.url);
+          }
+        }
+      }
 
       if (newAssetUrls.size > prevCount) {
         lastNewAssetAt = Date.now();
@@ -532,6 +628,8 @@ export class FlowGenerationService {
 
     return {
       projectId: beforeInspection.projectId,
+      mediaType: resolvedMediaType,
+      pointsCost: estimatedPoints,
       dispatched: true,
       completed: urls.length > 0,
       elapsedMs: Date.now() - startedAt,

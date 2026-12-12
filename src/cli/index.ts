@@ -13,7 +13,7 @@ import { computeToolCatalogDigest } from '../mcp/schemas.js';
 import { evaluateL1Risk, sanitizeUntrustedText, wrapContextProvenance } from '../domain/safety/sanitizer.js';
 import { FlowError } from '../domain/errors/index.js';
 
-export const CLI_VERSION = '1.1.0';
+export const CLI_VERSION = '2.0.0';
 
 export const CLI_EXIT_CODES = {
   OK: 0,

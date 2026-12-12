@@ -35,6 +35,13 @@ export interface AppConfig {
   minUpscaleCooldownMs?: number;
   maxUpscaleCooldownMs?: number;
   hourlyUpscaleLimit?: number;
+  hourlyVideoLimit?: number;
+  dailyVideoLimit?: number;
+  minVideoCooldownMs?: number;
+  maxVideoCooldownMs?: number;
+  maxPointsPerAction?: number;
+  dailyPointsLimit?: number;
+  allowAgentAutoGenerate?: boolean;
   defaultDownloadDir: string;
   dbPath: string;
   selectorsPath: string;
@@ -105,6 +112,14 @@ export function loadConfig(): AppConfig {
   const minUpscaleCooldownMs = parseIntEnv('FLOW_MIN_UPSCALE_COOLDOWN_MS', 18_000, 0);
   const maxUpscaleCooldownMs = Math.max(minUpscaleCooldownMs, parseIntEnv('FLOW_MAX_UPSCALE_COOLDOWN_MS', 38_000, 0));
   const hourlyUpscaleLimit = parseIntEnv('FLOW_HOURLY_UPSCALE_LIMIT', 10, 1);
+  const hourlyVideoLimit = parseIntEnv('FLOW_HOURLY_VIDEO_LIMIT', 4, 1);
+  const dailyVideoLimit = parseIntEnv('FLOW_DAILY_VIDEO_LIMIT', 12, 1);
+  const minVideoCooldownMs = parseIntEnv('FLOW_MIN_VIDEO_COOLDOWN_MS', 25_000, 0);
+  const maxVideoCooldownMs = Math.max(minVideoCooldownMs, parseIntEnv('FLOW_MAX_VIDEO_COOLDOWN_MS', 60_000, 0));
+  const maxPointsPerAction = parseIntEnv('FLOW_MAX_POINTS_PER_ACTION', 60, 0);
+  const dailyPointsLimit = parseIntEnv('FLOW_DAILY_POINTS_LIMIT', 250, 0);
+  const allowAgentAutoGenerate =
+    String(process.env.FLOW_ALLOW_AGENT_AUTO_GENERATE ?? 'false').toLowerCase() === 'true';
 
   const allowRemoteCdp = String(process.env.FLOW_ALLOW_REMOTE_CDP ?? 'false').toLowerCase() === 'true';
   const cdpUrl = validateCdpUrlLoopback(process.env.FLOW_CDP_URL ?? 'http://127.0.0.1:9222', allowRemoteCdp);
@@ -124,6 +139,13 @@ export function loadConfig(): AppConfig {
     minUpscaleCooldownMs,
     maxUpscaleCooldownMs,
     hourlyUpscaleLimit,
+    hourlyVideoLimit,
+    dailyVideoLimit,
+    minVideoCooldownMs,
+    maxVideoCooldownMs,
+    maxPointsPerAction,
+    dailyPointsLimit,
+    allowAgentAutoGenerate,
     defaultDownloadDir: process.env.FLOW_DEFAULT_DOWNLOAD_DIR ?? resolve(REPO_ROOT, 'downloads'),
     dbPath: process.env.FLOW_DB_PATH ?? resolve(REPO_ROOT, 'data', 'flow-safety.sqlite'),
     selectorsPath: process.env.FLOW_SELECTORS_PATH ?? resolve(REPO_ROOT, 'config', 'selectors.json'),

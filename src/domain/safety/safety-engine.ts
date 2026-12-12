@@ -11,7 +11,9 @@ import type {
   CircuitBreakerState,
   MutationAuthArgs,
   MutationPreviewResponse,
+  PointsBudgetSnapshot,
   QuotaSnapshot,
+  VideoQuotaSnapshot,
 } from '../models/index.js';
 import { MRTREngine } from './mrtr-engine.js';
 import { BiomimeticPacer } from './biomimetic-pacer.js';
@@ -82,7 +84,7 @@ export function resolveDedupThreshold(promptA: string, promptB: string): number 
 }
 
 export interface MutationExecutionHelpers {
-  markGenerationDispatched: (projectId?: string | null) => void;
+  markGenerationDispatched: (projectId?: string | null, pointsCost?: number) => void;
 }
 
 export interface MutationGateOptions {
@@ -90,6 +92,8 @@ export interface MutationGateOptions {
   actionSummary: string;
   args: Record<string, unknown> & MutationAuthArgs;
   isGeneration?: boolean;
+  mediaType?: 'image' | 'video';
+  estimatedPoints?: number;
   isUpscale?: boolean;
   upscaleMeta?: { assetIndex?: number | null; resolution?: string };
   promptForDedup?: string;
@@ -159,17 +163,73 @@ export class SafetyEngine {
     };
   }
 
+  public getVideoQuotaSnapshot(nowMs = Date.now()): VideoQuotaSnapshot {
+    const hourAgo = nowMs - 60 * 60 * 1000;
+    const dayAgo = nowMs - 24 * 60 * 60 * 1000;
+    const hourlyUsed = this.store.countGenerationsByMediaSince('video', hourAgo);
+    const dailyUsed = this.store.countGenerationsByMediaSince('video', dayAgo);
+    const hourlyLimit = this.config.hourlyVideoLimit ?? 4;
+    const dailyLimit = this.config.dailyVideoLimit ?? 12;
+
+    return {
+      hourlyUsed,
+      hourlyLimit,
+      hourlyRemaining: Math.max(0, hourlyLimit - hourlyUsed),
+      dailyUsed,
+      dailyLimit,
+      dailyRemaining: Math.max(0, dailyLimit - dailyUsed),
+      lastVideoAt: this.store.getLastGenerationByMediaAt('video'),
+    };
+  }
+
+  public getPointsBudgetSnapshot(nowMs = Date.now()): PointsBudgetSnapshot {
+    const dayAgo = nowMs - 24 * 60 * 60 * 1000;
+    const dailySpent = this.store.sumPointsSpentSince(dayAgo);
+    const dailyLimit = this.config.dailyPointsLimit ?? 250;
+    const maxPointsPerAction = this.config.maxPointsPerAction ?? 60;
+    return {
+      dailySpent,
+      dailyLimit,
+      dailyRemaining: Math.max(0, dailyLimit - dailySpent),
+      maxPointsPerAction,
+    };
+  }
+
+  public assertPointsBudget(estimatedPoints: number, nowMs = Date.now()): void {
+    if (!Number.isFinite(estimatedPoints) || estimatedPoints <= 0) return;
+    const budget = this.getPointsBudgetSnapshot(nowMs);
+    if (budget.maxPointsPerAction > 0 && estimatedPoints > budget.maxPointsPerAction) {
+      throw new QuotaExceededError(
+        `Action estimated cost (${estimatedPoints} points) exceeds FLOW_MAX_POINTS_PER_ACTION (${budget.maxPointsPerAction}).`,
+        { pointsBudget: budget, estimatedPoints },
+      );
+    }
+    if (budget.dailyLimit > 0 && budget.dailySpent + estimatedPoints > budget.dailyLimit) {
+      throw new QuotaExceededError(
+        `Daily Google One points budget would be exceeded (${budget.dailySpent} + ${estimatedPoints} > ${budget.dailyLimit}).`,
+        { pointsBudget: budget, estimatedPoints },
+      );
+    }
+  }
+
   public getSafetyStatus(): Record<string, unknown> {
     return {
       liveMutationsEnabled: this.config.liveMutationsEnabled,
       passphraseConfigured: isPassphraseConfigured(this.config.actionConfirmationPassphrase),
+      allowAgentAutoGenerate: this.config.allowAgentAutoGenerate ?? false,
       quota: this.getQuotaSnapshot(),
+      videoQuota: this.getVideoQuotaSnapshot(),
+      pointsBudget: this.getPointsBudgetSnapshot(),
       upscaleQuota: this.getUpscaleQuotaSnapshot(),
       circuitBreaker: this.getCircuitBreakerState(),
       auditChain: this.store.verifyAuditChain(),
       cooldownRangeMs: {
         min: this.config.minCooldownMs,
         max: this.config.maxCooldownMs,
+      },
+      videoCooldownRangeMs: {
+        min: this.config.minVideoCooldownMs ?? 25_000,
+        max: this.config.maxVideoCooldownMs ?? 60_000,
       },
       upscaleCooldownRangeMs: {
         min: this.config.minUpscaleCooldownMs ?? 18_000,
@@ -198,7 +258,12 @@ export class SafetyEngine {
     }
   }
 
-  private assertQuotaAndDedup(promptForDedup?: string, nowMs = Date.now()): void {
+  private assertQuotaAndDedup(
+    promptForDedup?: string,
+    mediaType: 'image' | 'video' = 'image',
+    estimatedPoints = 0,
+    nowMs = Date.now(),
+  ): void {
     const quota = this.getQuotaSnapshot(nowMs);
     if (quota.hourlyRemaining <= 0) {
       throw new QuotaExceededError(
@@ -211,6 +276,26 @@ export class SafetyEngine {
         `Daily generation quota reached (${quota.dailyUsed}/${quota.dailyLimit}). Wait until tomorrow.`,
         { quota },
       );
+    }
+
+    if (mediaType === 'video') {
+      const videoQuota = this.getVideoQuotaSnapshot(nowMs);
+      if (videoQuota.hourlyRemaining <= 0) {
+        throw new QuotaExceededError(
+          `Hourly video generation quota reached (${videoQuota.hourlyUsed}/${videoQuota.hourlyLimit}).`,
+          { videoQuota },
+        );
+      }
+      if (videoQuota.dailyRemaining <= 0) {
+        throw new QuotaExceededError(
+          `Daily video generation quota reached (${videoQuota.dailyUsed}/${videoQuota.dailyLimit}).`,
+          { videoQuota },
+        );
+      }
+    }
+
+    if (estimatedPoints > 0) {
+      this.assertPointsBudget(estimatedPoints, nowMs);
     }
 
     if (promptForDedup) {
@@ -255,6 +340,8 @@ export class SafetyEngine {
     isGeneration?: boolean,
     promptForDedup?: string,
     isUpscale?: boolean,
+    mediaType: 'image' | 'video' = 'image',
+    estimatedPoints = 0,
     nowMs = Date.now(),
   ): {
     allowed: boolean;
@@ -271,6 +358,24 @@ export class SafetyEngine {
       }
       if (quota.dailyRemaining <= 0) {
         warnings.push(`Daily generation quota reached (${quota.dailyUsed}/${quota.dailyLimit}).`);
+      }
+      if (mediaType === 'video') {
+        const videoQuota = this.getVideoQuotaSnapshot(nowMs);
+        if (videoQuota.hourlyRemaining <= 0) {
+          warnings.push(`Hourly video quota reached (${videoQuota.hourlyUsed}/${videoQuota.hourlyLimit}).`);
+        }
+        if (videoQuota.dailyRemaining <= 0) {
+          warnings.push(`Daily video quota reached (${videoQuota.dailyUsed}/${videoQuota.dailyLimit}).`);
+        }
+      }
+      if (estimatedPoints > 0) {
+        const budget = this.getPointsBudgetSnapshot(nowMs);
+        if (budget.maxPointsPerAction > 0 && estimatedPoints > budget.maxPointsPerAction) {
+          warnings.push(`Estimated cost (${estimatedPoints} pts) exceeds FLOW_MAX_POINTS_PER_ACTION (${budget.maxPointsPerAction}).`);
+        }
+        if (budget.dailyLimit > 0 && budget.dailySpent + estimatedPoints > budget.dailyLimit) {
+          warnings.push(`Daily points budget would be exceeded (${budget.dailySpent} + ${estimatedPoints} > ${budget.dailyLimit}).`);
+        }
       }
       if (promptForDedup) {
         const fifteenMinAgo = nowMs - 15 * 60 * 1000;
@@ -302,6 +407,8 @@ export class SafetyEngine {
       actionSummary,
       args,
       isGeneration,
+      mediaType = 'image',
+      estimatedPoints = 0,
       isUpscale,
       upscaleMeta,
       promptForDedup,
@@ -338,7 +445,7 @@ export class SafetyEngine {
     // 2. Preview phase (confirm !== true)
     if (args.confirm !== true) {
       const mrtrState = this.mrtr.createRequestState(toolName, args, this.config.mrtrHmacSecret);
-      const eligibility = this.checkEligibility(isGeneration, promptForDedup, isUpscale);
+      const eligibility = this.checkEligibility(isGeneration, promptForDedup, isUpscale, mediaType, estimatedPoints);
       this.store.appendAudit(
         toolName,
         'preview',
@@ -393,7 +500,7 @@ export class SafetyEngine {
 
       // Check quotas & dedup BEFORE consuming the single-use MRTR nonce
       if (isGeneration) {
-        this.assertQuotaAndDedup(promptForDedup);
+        this.assertQuotaAndDedup(promptForDedup, mediaType, estimatedPoints);
       }
       if (isUpscale) {
         this.assertUpscaleQuota();
@@ -444,11 +551,19 @@ export class SafetyEngine {
 
       // 5. Biomimetic cooldown before live generation or server-side upscale
       if (isGeneration) {
-        await this.pacer.waitCooldownIfNeeded(
-          this.store.getLastGenerationAt(),
-          this.config.minCooldownMs,
-          this.config.maxCooldownMs,
-        );
+        if (mediaType === 'video') {
+          await this.pacer.waitCooldownIfNeeded(
+            this.store.getLastGenerationByMediaAt('video') ?? this.store.getLastGenerationAt(),
+            this.config.minVideoCooldownMs ?? 25_000,
+            this.config.maxVideoCooldownMs ?? 60_000,
+          );
+        } else {
+          await this.pacer.waitCooldownIfNeeded(
+            this.store.getLastGenerationAt(),
+            this.config.minCooldownMs,
+            this.config.maxCooldownMs,
+          );
+        }
       }
       if (isUpscale) {
         await this.pacer.waitCooldownIfNeeded(
@@ -459,7 +574,7 @@ export class SafetyEngine {
       }
 
       let generationRecordId: string | null = null;
-      const markGenerationDispatched = (projectId: string | null = null): void => {
+      const markGenerationDispatched = (projectId: string | null = null, pointsCost = estimatedPoints): void => {
         if (!isGeneration || !promptForDedup || generationRecordId) return;
         const norm = normalizePrompt(promptForDedup);
         const hash = createHash('sha256').update(norm, 'utf8').digest('hex');
@@ -468,6 +583,8 @@ export class SafetyEngine {
           promptHash: hash,
           promptNorm: norm,
           configJson: JSON.stringify(cleanParams),
+          mediaType,
+          pointsCost,
           status: 'dispatched',
         });
       };
@@ -477,6 +594,7 @@ export class SafetyEngine {
 
         if (isGeneration && promptForDedup) {
           const resolvedProjectId = typeof result.projectId === 'string' ? result.projectId : null;
+          const resolvedPoints = typeof result.pointsCost === 'number' ? result.pointsCost : estimatedPoints;
           if (generationRecordId) {
             const finalStatus = result.waited === false ? 'dispatched' : 'completed';
             this.store.updateGenerationStatus(generationRecordId, finalStatus, resolvedProjectId);
@@ -488,6 +606,8 @@ export class SafetyEngine {
               promptHash: hash,
               promptNorm: norm,
               configJson: JSON.stringify(cleanParams),
+              mediaType,
+              pointsCost: resolvedPoints,
               status: result.waited === false ? 'dispatched' : 'completed',
             });
           }

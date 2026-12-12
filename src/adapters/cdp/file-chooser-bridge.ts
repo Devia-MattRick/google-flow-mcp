@@ -9,13 +9,16 @@ import { InvalidPathError, CdpSessionError } from '../../domain/errors/index.js'
 import type { CdpClientTransport } from './raw-cdp-client.js';
 
 const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
-const MAX_INGREDIENT_BYTES = 25 * 1024 * 1024; // 25 MB
+const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm']);
+const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a']);
+const MAX_IMAGE_OR_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
 
-function hasValidImageMagicBytes(filePath: string, ext: string): boolean {
+function hasValidMediaMagicBytes(filePath: string, ext: string): boolean {
   const fd = openSync(filePath, 'r');
   try {
-    const header = Buffer.alloc(12);
-    const bytesRead = readSync(fd, header, 0, 12, 0);
+    const header = Buffer.alloc(16);
+    const bytesRead = readSync(fd, header, 0, 16, 0);
     if (bytesRead < 4) return false;
     if (ext === '.png') {
       return header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
@@ -29,6 +32,24 @@ function hasValidImageMagicBytes(filePath: string, ext: string): boolean {
         header.subarray(0, 4).toString('ascii') === 'RIFF' &&
         header.subarray(8, 12).toString('ascii') === 'WEBP'
       );
+    }
+    if (ext === '.mp4' || ext === '.mov' || ext === '.m4a') {
+      return bytesRead >= 8 && header.subarray(4, 8).toString('ascii') === 'ftyp';
+    }
+    if (ext === '.webm') {
+      return header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
+    }
+    if (ext === '.wav') {
+      return (
+        bytesRead >= 12 &&
+        header.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        header.subarray(8, 12).toString('ascii') === 'WAVE'
+      );
+    }
+    if (ext === '.mp3') {
+      const isId3 = header.subarray(0, 3).toString('ascii') === 'ID3';
+      const isFrameSync = header[0] === 0xff && (header[1]! & 0xe0) === 0xe0;
+      return isId3 || isFrameSync;
     }
     return false;
   } finally {
@@ -57,14 +78,19 @@ export function validateIngredientPaths(filePaths: string[]): string[] {
     if (!st.isFile()) {
       throw new InvalidPathError(`Ingredient path is not a file: ${abs}`);
     }
-    if (st.size > MAX_INGREDIENT_BYTES) {
-      throw new InvalidPathError(`Ingredient file exceeds 25MB limit: ${abs}`);
-    }
     const ext = extname(abs).toLowerCase();
-    if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-      throw new InvalidPathError(`Unsupported ingredient extension '${ext}'. Allowed: .png, .jpg, .jpeg, .webp`);
+    const isVideo = ALLOWED_VIDEO_EXTS.has(ext);
+    const isSupported = ALLOWED_IMAGE_EXTS.has(ext) || isVideo || ALLOWED_AUDIO_EXTS.has(ext);
+    if (!isSupported) {
+      throw new InvalidPathError(
+        `Unsupported ingredient extension '${ext}'. Allowed: .png, .jpg, .jpeg, .webp, .mp4, .mov, .webm, .mp3, .wav, .m4a`,
+      );
     }
-    if (!hasValidImageMagicBytes(abs, ext)) {
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_OR_AUDIO_BYTES;
+    if (st.size > maxBytes) {
+      throw new InvalidPathError(`Ingredient file exceeds ${isVideo ? '100MB' : '25MB'} limit: ${abs}`);
+    }
+    if (!hasValidMediaMagicBytes(abs, ext)) {
       throw new InvalidPathError(`Ingredient file magic bytes do not match declared extension '${ext}': ${abs}`);
     }
     return abs;

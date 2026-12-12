@@ -10,17 +10,29 @@ import { FlowProjectService } from '../adapters/flow/flow-project.service.js';
 import { FlowConfigService } from '../adapters/flow/flow-config.service.js';
 import { FlowGenerationService } from '../adapters/flow/flow-generation.service.js';
 import { FlowLibraryService, resolveSafeDownloadDir } from '../adapters/flow/flow-library.service.js';
+import { FlowAgentService } from '../adapters/flow/flow-agent.service.js';
+import { FlowCharacterService } from '../adapters/flow/flow-character.service.js';
+import { FlowCustomToolService } from '../adapters/flow/flow-custom-tool.service.js';
+import { FlowWorkspaceService } from '../adapters/flow/flow-workspace.service.js';
+import { FlowStudioService } from '../adapters/flow/flow-studio.service.js';
 import { validateIngredientPaths } from '../adapters/cdp/file-chooser-bridge.js';
-import { FlowError } from '../domain/errors/index.js';
+import { ActionUnauthorizedError, FlowError } from '../domain/errors/index.js';
 import { globalProfileLease } from '../adapters/cdp/profile-lease.js';
 import {
+  AgentManageInputSchema,
   AssetDownloadInputSchema,
+  AssetManageInputSchema,
+  CharacterManageInputSchema,
   CircuitResetInputSchema,
+  CollectionManageInputSchema,
   ConfigureInputSchema,
+  CustomToolManageInputSchema,
   EmptyStrictInputSchema,
+  FlexibleDomainOutputSchema,
   GenerateInputSchema,
   HealthCheckOutputSchema,
   IDEMPOTENT_MUTATING_ANNOTATIONS,
+  ImageEditInputSchema,
   IngredientAttachInputSchema,
   LibraryListInputSchema,
   LibraryListOutputSchema,
@@ -32,6 +44,8 @@ import {
   ProjectSelectOrCreateInputSchema,
   READ_ONLY_ANNOTATIONS,
   SafetyStatusOutputSchema,
+  SceneManageInputSchema,
+  ViewConfigureInputSchema,
   computeToolCatalogDigest,
 } from './schemas.js';
 
@@ -112,10 +126,15 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
   const configs = new FlowConfigService(safety.pacer);
   const generation = new FlowGenerationService(config, safety);
   const library = new FlowLibraryService(safety.pacer, () => safety.getCircuitBreakerState());
+  const agentService = new FlowAgentService(config, safety.pacer);
+  const characterService = new FlowCharacterService(safety.pacer);
+  const customToolService = new FlowCustomToolService(safety.pacer);
+  const workspaceService = new FlowWorkspaceService(safety.pacer);
+  const studioService = new FlowStudioService(safety.pacer);
 
   const server = new McpServer({
     name: 'google-flow-mcp',
-    version: '1.1.0',
+    version: '2.0.0',
   });
 
   // =========================================================================
@@ -247,6 +266,12 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
             limit: args.limit,
             offset: args.offset,
             includeUrls: args.includeUrls,
+            section: args.section,
+            mediaTypeFilter: args.mediaTypeFilter,
+            searchQuery: args.searchQuery,
+            favoritesOnly: args.favoritesOnly,
+            sortBy: args.sortBy,
+            scrollPages: args.scrollPages,
           }),
         );
         store.appendAudit(
@@ -353,10 +378,12 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
       try {
         const cleanConfig = {
           ...(args.mediaType !== undefined ? { mediaType: args.mediaType } : {}),
+          ...(args.videoMode !== undefined ? { videoMode: args.videoMode } : {}),
           ...(args.aspectRatio !== undefined ? { aspectRatio: args.aspectRatio } : {}),
           ...(args.model !== undefined ? { model: args.model } : {}),
           ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
           ...(args.reasoning !== undefined ? { reasoning: args.reasoning } : {}),
+          ...(args.durationSeconds !== undefined ? { durationSeconds: args.durationSeconds } : {}),
           ...(args.count !== undefined ? { count: args.count } : {}),
           ...(args.agentMode !== undefined ? { agentMode: args.agentMode } : {}),
         };
@@ -389,17 +416,26 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
       const traceparent = extractTraceparent(extra);
       try {
         const hasFiles = Array.isArray(args.filePaths) && args.filePaths.length > 0;
-        const hasAsset = args.assetIndex !== undefined || Boolean(args.assetQuery?.trim());
+        const hasAsset =
+          args.assetIndex !== undefined ||
+          Boolean(args.assetQuery?.trim()) ||
+          Boolean(args.tab) ||
+          Boolean(args.sourceProjectName?.trim()) ||
+          Boolean(args.searchQuery?.trim()) ||
+          args.clearExisting === true;
         if (!hasFiles && !hasAsset) {
           throw new FlowError(
             'INVALID_INPUT',
-            'Provide at least one of: filePaths (local image paths), assetIndex (existing library asset index), or assetQuery (library asset name).',
+            'Provide at least one of: filePaths, assetIndex, assetQuery, tab, sourceProjectName, searchQuery, or clearExisting.',
           );
         }
         const validatedPaths = hasFiles ? validateIngredientPaths(args.filePaths!) : undefined;
         const summaryParts: string[] = [];
+        if (args.clearExisting) summaryParts.push('clear existing ingredients');
         if (args.assetIndex !== undefined) summaryParts.push(`library asset #${args.assetIndex}`);
         if (args.assetQuery) summaryParts.push(`library asset matching "${args.assetQuery}"`);
+        if (args.tab) summaryParts.push(`tab=${args.tab}`);
+        if (args.sourceProjectName) summaryParts.push(`project="${args.sourceProjectName}"`);
         if (validatedPaths) summaryParts.push(`${validatedPaths.length} local file(s)`);
 
         const res = await safety.runMutation({
@@ -410,10 +446,12 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
           dryRunResult: () => ({
             simulated: true,
             attachedFiles: validatedPaths ?? [],
+            tab: args.tab ?? null,
+            sourceProjectName: args.sourceProjectName ?? null,
             ...(hasAsset
               ? {
                   attachedLibraryAsset: {
-                    method: args.assetQuery ? 'ingredient_modal_add_to_prompt' : 'card_menu_add_to_prompt',
+                    method: args.assetQuery || args.tab ? 'ingredient_modal_add_to_prompt' : 'card_menu_add_to_prompt',
                     assetIndex: args.assetIndex,
                     assetQuery: args.assetQuery,
                   },
@@ -426,6 +464,11 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
                 filePaths: validatedPaths,
                 assetIndex: args.assetIndex,
                 assetQuery: args.assetQuery,
+                tab: args.tab,
+                sourceProjectName: args.sourceProjectName,
+                searchQuery: args.searchQuery,
+                frameSlot: args.frameSlot,
+                clearExisting: args.clearExisting,
                 acceptRightsDialog: args.acceptRightsDialog,
               }),
             )) as unknown as Record<string, unknown>,
@@ -452,13 +495,17 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
       try {
         const res = await safety.runMutation({
           toolName: 'flow_generate',
-          actionSummary: `Generate image in Google Flow (${args.prompt.slice(0, 80)}${args.prompt.length > 80 ? '...' : ''})`,
+          actionSummary: `Generate ${args.mediaType ?? 'image'} in Google Flow (${args.prompt.slice(0, 80)}${args.prompt.length > 80 ? '...' : ''})`,
           args,
           isGeneration: true,
+          mediaType: args.mediaType ?? 'image',
+          estimatedPoints: args.estimatedPoints ?? 0,
           promptForDedup: args.prompt,
           traceparent,
           dryRunResult: () => ({
             simulated: true,
+            mediaType: args.mediaType ?? 'image',
+            estimatedPoints: args.estimatedPoints ?? 0,
             promptChars: args.prompt.length,
             downloadDir: args.downloadDir ?? config.defaultDownloadDir,
           }),
@@ -466,11 +513,12 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
             runner.withSession((ctx) =>
               generation.generateImage(ctx, {
                 prompt: args.prompt,
+                mediaType: args.mediaType,
                 waitForCompletion: args.waitForCompletion,
                 timeoutSeconds: args.timeoutSeconds,
                 downloadDir: args.downloadDir,
                 fileNamePrefix: args.fileNamePrefix,
-                onDispatched: (projectId) => markGenerationDispatched(projectId),
+                onDispatched: (projectId, pts) => markGenerationDispatched(projectId, pts),
               }),
             ),
         });
@@ -494,25 +542,33 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
     async (args, extra) => {
       const traceparent = extractTraceparent(extra);
       try {
-        if (args.assetIndex === undefined && !args.assetQuery?.trim()) {
+        const isProjectScope = args.scope === 'project';
+        if (!isProjectScope && args.assetIndex === undefined && !args.assetQuery?.trim()) {
           throw new FlowError(
             'INVALID_INPUT',
-            'Provide either assetIndex (0-based library index) or assetQuery (substring of asset label) to download.',
+            'Provide either scope="project", assetIndex (0-based library index), or assetQuery (substring of asset label) to download.',
           );
         }
         // Validate downloadDir early (even before preview/execution) to reject traversal/symlinks fail-closed
         const safeDir = resolveSafeDownloadDir(args.downloadDir, config.defaultDownloadDir);
-        const isUpscale = Boolean(args.resolution && args.resolution !== 'original');
-        const targetLabel = args.assetQuery ? `matching "${args.assetQuery}"` : `#${args.assetIndex}`;
+        const isUpscale = !isProjectScope && Boolean(args.resolution && args.resolution !== 'original');
+        const targetLabel = isProjectScope
+          ? 'entire active project archive'
+          : args.assetQuery
+            ? `matching "${args.assetQuery}"`
+            : `#${args.assetIndex}`;
         const res = await safety.runMutation({
           toolName: 'flow_asset_download',
-          actionSummary: `Download library asset ${targetLabel} (${args.resolution}) to ${safeDir}`,
+          actionSummary: isProjectScope
+            ? `Download full project archive to ${safeDir}`
+            : `Download library asset ${targetLabel} (${args.resolution}) to ${safeDir}`,
           args,
           isUpscale,
           upscaleMeta: { assetIndex: args.assetIndex ?? null, resolution: args.resolution },
           traceparent,
           dryRunResult: () => ({
             simulated: true,
+            scope: args.scope,
             assetIndex: args.assetIndex ?? null,
             assetQuery: args.assetQuery ?? null,
             resolution: args.resolution,
@@ -520,6 +576,9 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
           }),
           executeLive: () =>
             runner.withSession(async (ctx) => {
+              if (isProjectScope) {
+                return library.downloadProjectArchive(ctx, safeDir, args.fileNamePrefix ?? 'flow_project');
+              }
               const resolved = await library.resolveAssetIndex(ctx, {
                 assetIndex: args.assetIndex,
                 assetQuery: args.assetQuery,
@@ -568,6 +627,403 @@ export function createFlowMcpServer(config: AppConfig = loadConfig(), deps: Flow
         return okResponse(res);
       } catch (err) {
         return errResponse(err, store, 'flow_circuit_reset', traceparent);
+      }
+    },
+  );
+
+  // =========================================================================
+  // v2.0 COHESIVE DOMAIN TOOLS (8) — Agent, Characters, Custom Tools, View,
+  // Assets/Safe-Trash, Collections, Image Edit, Scenes
+  // =========================================================================
+
+  server.registerTool(
+    'flow_agent_manage',
+    {
+      title: 'Manage Google Flow Agent (Settings, Memory & Chat)',
+      description:
+        '[READ/MUTATE HITL] Manages the Google Flow Agent inside the active project: inspect_settings (read-only), configure_settings (protects confirmBeforeGenerate="always"), memory_add, memory_delete, chat_send, and chat_respond_plan.',
+      inputSchema: AgentManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'inspect_settings') {
+          const result = await runner.withSession((ctx) => agentService.inspectSettings(ctx));
+          store.appendAudit('flow_agent_manage', 'read', 'ok', { action: args.action }, Date.now(), {
+            traceparent,
+            l1RiskScore: result.l1MaxRisk,
+          });
+          return okResponse(result as unknown as Record<string, unknown>);
+        }
+
+        if (args.action === 'configure_settings' && args.confirmBeforeGenerate === 'never' && !config.allowAgentAutoGenerate) {
+          throw new ActionUnauthorizedError(
+            'Setting confirmBeforeGenerate="never" is blocked by safety policy. Set FLOW_ALLOW_AGENT_AUTO_GENERATE="true" in .env to explicitly override.',
+          );
+        }
+
+        const res = await safety.runMutation({
+          toolName: 'flow_agent_manage',
+          actionSummary: `Flow Agent action "${args.action}"`,
+          args,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action }),
+          executeLive: () =>
+            runner.withSession(async (ctx) => {
+              if (args.action === 'configure_settings') {
+                return agentService.configureSettings(ctx, {
+                  confirmBeforeGenerate: args.confirmBeforeGenerate,
+                  defaultImageModel: args.defaultImageModel,
+                  defaultVideoModel: args.defaultVideoModel,
+                });
+              }
+              if (args.action === 'memory_add') {
+                return agentService.addMemory(ctx, args.memoryText ?? '');
+              }
+              if (args.action === 'memory_delete') {
+                return agentService.deleteMemory(ctx, args.memoryIndex ?? 0);
+              }
+              if (args.action === 'chat_send') {
+                return agentService.sendChatMessage(ctx, args.message ?? '', args.waitSeconds);
+              }
+              return agentService.respondToPlan(ctx, args.planDecision ?? 'reject');
+            }),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_agent_manage', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_character_manage',
+    {
+      title: 'Manage Project Characters (Caracteres)',
+      description:
+        '[READ/MUTATE HITL] Lists, creates ("Crear personaje"), or moves characters to trash inside the active Google Flow project.',
+      inputSchema: CharacterManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'list') {
+          const result = await runner.withSession((ctx) => characterService.listCharacters(ctx));
+          store.appendAudit('flow_character_manage', 'read', 'ok', { count: result.total }, Date.now(), {
+            traceparent,
+            l1RiskScore: result.l1MaxRisk,
+          });
+          return okResponse(result as unknown as Record<string, unknown>);
+        }
+
+        const validatedRefs =
+          args.referenceImagePaths && args.referenceImagePaths.length > 0
+            ? validateIngredientPaths(args.referenceImagePaths)
+            : undefined;
+
+        const res = await safety.runMutation({
+          toolName: 'flow_character_manage',
+          actionSummary: `Character action "${args.action}" (${args.name ?? args.characterQuery ?? `#${args.characterIndex ?? 0}`})`,
+          args,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action, name: args.name ?? null }),
+          executeLive: () =>
+            runner.withSession(async (ctx) => {
+              if (args.action === 'create') {
+                return characterService.createCharacter(ctx, {
+                  name: args.name ?? '',
+                  description: args.description,
+                  referenceImagePaths: validatedRefs,
+                });
+              }
+              return characterService.deleteCharacterToTrash(ctx, {
+                characterIndex: args.characterIndex,
+                characterQuery: args.characterQuery,
+              });
+            }),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_character_manage', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_custom_tool_manage',
+    {
+      title: 'Manage Custom Tools ("Mis herramientas")',
+      description:
+        '[READ/MUTATE HITL] Lists, creates ("Crear nuevo"), and runs custom tools strictly inside the active project\'s "Mis herramientas" section (excluding Community & Templates).',
+      inputSchema: CustomToolManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'list_my_tools') {
+          const result = await runner.withSession((ctx) => customToolService.listMyTools(ctx));
+          store.appendAudit('flow_custom_tool_manage', 'read', 'ok', { count: result.total }, Date.now(), {
+            traceparent,
+            l1RiskScore: result.l1MaxRisk,
+          });
+          return okResponse(result as unknown as Record<string, unknown>);
+        }
+
+        const isRun = args.action === 'run_tool';
+        const res = await safety.runMutation({
+          toolName: 'flow_custom_tool_manage',
+          actionSummary: `Custom tool action "${args.action}" (${args.name ?? args.toolQuery ?? `#${args.toolIndex ?? 0}`})`,
+          args,
+          isGeneration: isRun,
+          estimatedPoints: args.estimatedPoints ?? 0,
+          promptForDedup: isRun ? args.inputText : undefined,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action, name: args.name ?? args.toolQuery ?? null }),
+          executeLive: () =>
+            runner.withSession(async (ctx) => {
+              if (args.action === 'create_tool') {
+                return customToolService.createTool(ctx, {
+                  name: args.name ?? '',
+                  description: args.description,
+                  promptTemplate: args.promptTemplate ?? '',
+                });
+              }
+              return customToolService.runTool(ctx, {
+                toolIndex: args.toolIndex,
+                toolQuery: args.toolQuery,
+                inputText: args.inputText,
+              });
+            }),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_custom_tool_manage', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_view_configure',
+    {
+      title: 'Configure Project View Settings',
+      description:
+        '[MUTATING - HITL REQUIRED] Configures Google Flow project view settings (Cuadrícula/Lote, S/M/L, hoverSound, silentVideos, showTileDetails, clearPromptOnSubmit, objectDetection).',
+      inputSchema: ViewConfigureInputSchema,
+      outputSchema: MutationGateOutputSchema,
+      annotations: IDEMPOTENT_MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        const res = await safety.runMutation({
+          toolName: 'flow_view_configure',
+          actionSummary: 'Update Google Flow project view settings',
+          args,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, viewSettings: args }),
+          executeLive: () =>
+            runner.withSession((ctx) =>
+              workspaceService.configureView(ctx, {
+                viewMode: args.viewMode,
+                gridSize: args.gridSize,
+                hoverSound: args.hoverSound,
+                silentVideos: args.silentVideos,
+                showTileDetails: args.showTileDetails,
+                clearPromptOnSubmit: args.clearPromptOnSubmit,
+                objectDetection: args.objectDetection,
+              }),
+            ),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_view_configure', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_asset_manage',
+    {
+      title: 'Manage Project Assets & Safe Trash',
+      description:
+        '[READ/MUTATE HITL] Manages project assets (favorite, unfavorite, reuse_prompt, add/remove collection, rename, move_to_trash) and safe Trash operations (list_trash, restore_from_trash, restore_all_trash). Permanent deletion is strictly excluded.',
+      inputSchema: AssetManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'list_trash') {
+          const result = await runner.withSession((ctx) =>
+            workspaceService.manageAsset(ctx, { action: 'list_trash' }),
+          );
+          store.appendAudit('flow_asset_manage', 'read', 'ok', { action: 'list_trash' }, Date.now(), { traceparent });
+          return okResponse(result);
+        }
+
+        const res = await safety.runMutation({
+          toolName: 'flow_asset_manage',
+          actionSummary: `Asset action "${args.action}" on asset #${args.assetIndex ?? 0}`,
+          args,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action, assetIndex: args.assetIndex ?? 0 }),
+          executeLive: () =>
+            runner.withSession((ctx) =>
+              workspaceService.manageAsset(ctx, {
+                action: args.action,
+                assetIndex: args.assetIndex,
+                assetQuery: args.assetQuery,
+                collectionName: args.collectionName,
+                newName: args.newName,
+              }),
+            ),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_asset_manage', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_collection_manage',
+    {
+      title: 'Manage Project Library Collections',
+      description:
+        '[READ/MUTATE HITL] Lists or creates ("Nueva colección") collections inside the active Google Flow project Library.',
+      inputSchema: CollectionManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'list') {
+          const result = await runner.withSession((ctx) => workspaceService.listCollections(ctx));
+          store.appendAudit('flow_collection_manage', 'read', 'ok', { count: result.total }, Date.now(), {
+            traceparent,
+            l1RiskScore: result.l1MaxRisk,
+          });
+          return okResponse(result as unknown as Record<string, unknown>);
+        }
+
+        const res = await safety.runMutation({
+          toolName: 'flow_collection_manage',
+          actionSummary: `Create collection "${args.name ?? ''}" in active project`,
+          args,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: 'create', name: args.name ?? null }),
+          executeLive: () => runner.withSession((ctx) => workspaceService.createCollection(ctx, args.name ?? '')),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_collection_manage', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_image_edit',
+    {
+      title: 'Edit Image Asset in Google Flow Studio',
+      description:
+        '[READ/MUTATE HITL] Inspects image editor tools/detected objects or executes prompt-based editing, object-targeted editing, crop/reframe, and variant saving inside the active project.',
+      inputSchema: ImageEditInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'inspect_editor') {
+          const result = await runner.withSession((ctx) =>
+            studioService.editImage(ctx, { action: 'inspect_editor' }),
+          );
+          store.appendAudit('flow_image_edit', 'read', 'ok', { action: 'inspect_editor' }, Date.now(), { traceparent });
+          return okResponse(result);
+        }
+
+        const isGenEdit = args.action === 'edit_prompt' || args.action === 'edit_object';
+        const res = await safety.runMutation({
+          toolName: 'flow_image_edit',
+          actionSummary: `Image edit action "${args.action}" on asset #${args.assetIndex ?? 0}`,
+          args,
+          isGeneration: isGenEdit,
+          promptForDedup: isGenEdit ? args.instruction : undefined,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action, assetIndex: args.assetIndex ?? 0 }),
+          executeLive: () =>
+            runner.withSession((ctx) =>
+              studioService.editImage(ctx, {
+                action: args.action,
+                assetIndex: args.assetIndex,
+                instruction: args.instruction,
+                objectLabel: args.objectLabel,
+                aspectRatio: args.aspectRatio,
+              }),
+            ),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_image_edit', traceparent);
+      }
+    },
+  );
+
+  server.registerTool(
+    'flow_scene_manage',
+    {
+      title: 'Manage Video Scenes ("Escenas")',
+      description:
+        '[READ/MUTATE HITL] Lists, creates ("Nueva escena"), opens, adds/extends clips, selects Frames mode, and exports video scenes inside the active project under video quota & points guardrails.',
+      inputSchema: SceneManageInputSchema,
+      outputSchema: FlexibleDomainOutputSchema,
+      annotations: MUTATING_ANNOTATIONS,
+    },
+    async (args, extra) => {
+      const traceparent = extractTraceparent(extra);
+      try {
+        if (args.action === 'list') {
+          const result = await runner.withSession((ctx) => studioService.listScenes(ctx));
+          store.appendAudit('flow_scene_manage', 'read', 'ok', { count: result.total }, Date.now(), {
+            traceparent,
+            l1RiskScore: result.l1MaxRisk,
+          });
+          return okResponse(result as unknown as Record<string, unknown>);
+        }
+
+        const isVideoGen = args.action === 'add_clip' || args.action === 'extend_clip';
+        const res = await safety.runMutation({
+          toolName: 'flow_scene_manage',
+          actionSummary: `Scene action "${args.action}" (${args.sceneName ?? `#${args.sceneIndex ?? 0}`})`,
+          args,
+          isGeneration: isVideoGen,
+          mediaType: isVideoGen ? 'video' : 'image',
+          estimatedPoints: args.estimatedPoints ?? 0,
+          promptForDedup: isVideoGen ? args.prompt : undefined,
+          traceparent,
+          dryRunResult: () => ({ simulated: true, action: args.action, sceneName: args.sceneName ?? null }),
+          executeLive: () =>
+            runner.withSession((ctx) =>
+              studioService.manageScene(ctx, {
+                action: args.action as 'create' | 'open' | 'add_clip' | 'extend_clip' | 'set_frames' | 'reorder_clips' | 'export_scene',
+                sceneName: args.sceneName,
+                sceneIndex: args.sceneIndex,
+                prompt: args.prompt,
+                clipIndex: args.clipIndex,
+              }),
+            ),
+        });
+        return okResponse(res);
+      } catch (err) {
+        return errResponse(err, store, 'flow_scene_manage', traceparent);
       }
     },
   );

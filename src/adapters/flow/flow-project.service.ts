@@ -11,20 +11,40 @@ function extractProjectIdFromUrl(url: string): string | null {
 
 export class FlowProjectService {
   public async inspectCurrentProject(ctx: FlowSessionContext): Promise<FlowProjectInspection> {
-    const evalRes = await ctx.cdp.send<{ result?: { value?: { url: string; title: string; lang: string; bodyText: string } } }>(
+    const evalRes = await ctx.cdp.send<{
+      result?: {
+        value?: {
+          url: string;
+          title: string;
+          lang: string;
+          bodyText: string;
+          promptPreview: string;
+          attachedIngredientsCount: number;
+        };
+      };
+    }>(
       'Runtime.evaluate',
       {
         expression: `(() => ({
           url: location.href,
           title: document.title,
           lang: document.documentElement.lang || 'es',
-          bodyText: (document.body?.innerText || '').slice(0, 3000)
+          bodyText: (document.body?.innerText || '').slice(0, 4000),
+          promptPreview: (document.querySelector('.ProseMirror')?.innerText || '').trim().slice(0, 200),
+          attachedIngredientsCount: document.querySelectorAll('button[aria-label*="Ingrediente" i], button[aria-label*="Ingredient" i]').length
         }))()`,
         returnByValue: true,
       },
     );
 
-    const pageInfo = evalRes.result?.value ?? { url: ctx.cdp.getTarget().url, title: ctx.cdp.getTarget().title, lang: 'es', bodyText: '' };
+    const pageInfo = evalRes.result?.value ?? {
+      url: ctx.cdp.getTarget().url,
+      title: ctx.cdp.getTarget().title,
+      lang: 'es',
+      bodyText: '',
+      promptPreview: '',
+      attachedIngredientsCount: 0,
+    };
     ctx.observer.inspectDomTextForBlockSignals(pageInfo.bodyText);
 
     const nodes = await ctx.ax.getAXNodes();
@@ -37,9 +57,17 @@ export class FlowProjectService {
     // Read settings snapshot if popover is currently open (strictly non-mutating)
     const imageRadio = c.mediaTypeImageRadio ? nodes.find((n) => matchesControlSelector(n, c.mediaTypeImageRadio!)) : undefined;
     const videoRadio = c.mediaTypeVideoRadio ? nodes.find((n) => matchesControlSelector(n, c.mediaTypeVideoRadio!)) : undefined;
+    const framesRadio = c.videoModeFramesRadio ? nodes.find((n) => matchesControlSelector(n, c.videoModeFramesRadio!)) : undefined;
+    const ingredientsRadio = c.videoModeIngredientsRadio ? nodes.find((n) => matchesControlSelector(n, c.videoModeIngredientsRadio!)) : undefined;
     const aspectBtn = c.aspectRatioButton ? nodes.find((n) => matchesControlSelector(n, c.aspectRatioButton!)) : undefined;
+    const aspect16x9 = c.aspect16x9Radio ? nodes.find((n) => matchesControlSelector(n, c.aspect16x9Radio!)) : undefined;
+    const aspect9x16 = c.aspect9x16Radio ? nodes.find((n) => matchesControlSelector(n, c.aspect9x16Radio!)) : undefined;
     const modelBtn = c.modelSelectorButton ? nodes.find((n) => matchesControlSelector(n, c.modelSelectorButton!)) : undefined;
+    const res360 = c.resolution360pRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution360pRadio!)) : undefined;
+    const res720 = c.resolution720pRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution720pRadio!)) : undefined;
+    const res1080 = c.resolution1080pRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution1080pRadio!)) : undefined;
     const res1K = c.resolution1KRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution1KRadio!)) : undefined;
+    const res2K = c.resolution2KRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution2KRadio!)) : undefined;
     const res4K = c.resolution4KRadio ? nodes.find((n) => matchesControlSelector(n, c.resolution4KRadio!)) : undefined;
     const reasonLow = c.reasoningLowRadio ? nodes.find((n) => matchesControlSelector(n, c.reasoningLowRadio!)) : undefined;
     const reasonMed = c.reasoningMediumRadio ? nodes.find((n) => matchesControlSelector(n, c.reasoningMediumRadio!)) : undefined;
@@ -73,7 +101,14 @@ export class FlowProjectService {
       }
     }
 
-    const pointsMatch = pageInfo.bodyText.match(/(?:consumirá|will use|uses)\s+\d+\s+(?:puntos|credits|points)/i);
+    const pointsMatch = pageInfo.bodyText.match(/(?:consumirá|will use|uses)\s+(\d+)\s+(?:puntos|credits|points)/i);
+    const estimatedPointsValue = pointsMatch?.[1] ? Number.parseInt(pointsMatch[1], 10) : null;
+
+    const activeSection: FlowProjectInspection['activeSection'] = pageInfo.url.includes('/tools')
+      ? 'tools'
+      : pageInfo.url.includes('/trash')
+        ? 'trash'
+        : 'all';
 
     const rawTitle = headingNode?.name || pageInfo.title;
     const rawPoints = pointsMatch ? pointsMatch[0] : '';
@@ -81,24 +116,53 @@ export class FlowProjectService {
       evaluateL1Risk(rawTitle).score,
       evaluateL1Risk(rawPoints).score,
       evaluateL1Risk(rawModel ?? '').score,
+      evaluateL1Risk(pageInfo.promptPreview ?? '').score,
     );
     const cleanTitle = sanitizeUntrustedText(rawTitle);
     const cleanPoints = pointsMatch ? sanitizeUntrustedText(rawPoints) : null;
     const cleanModel = rawModel ? sanitizeUntrustedText(rawModel) : null;
+    const cleanPromptPreview = pageInfo.promptPreview ? sanitizeUntrustedText(pageInfo.promptPreview) : null;
+
+    const detectedAspect = aspect16x9?.checked
+      ? '16:9'
+      : aspect9x16?.checked
+        ? '9:16'
+        : aspectBtn
+          ? sanitizeUntrustedText(aspectBtn.name)
+          : null;
+
+    const detectedResolution = res4K?.checked
+      ? '4K'
+      : res2K?.checked
+        ? '2K'
+        : res1K?.checked
+          ? '1K'
+          : res1080?.checked
+            ? '1080p'
+            : res720?.checked
+              ? '720p'
+              : res360?.checked
+                ? '360p'
+                : null;
 
     const inspection: FlowProjectInspection = {
       projectId: extractProjectIdFromUrl(pageInfo.url),
       title: cleanTitle,
       url: pageInfo.url,
       language: pageInfo.lang,
+      activeSection,
       agentModeActive: agentNode ? agentNode.pressed : null,
       generateButtonEnabled: generateNode ? !generateNode.disabled : false,
       estimatedPointsText: cleanPoints,
+      estimatedPointsValue,
+      attachedIngredientsCount: pageInfo.attachedIngredientsCount ?? 0,
+      promptTextPreview: cleanPromptPreview,
       settings: {
         mediaType: imageRadio?.checked ? 'image' : videoRadio?.checked ? 'video' : null,
-        aspectRatio: aspectBtn ? sanitizeUntrustedText(aspectBtn.name) : null,
+        videoMode: framesRadio?.checked ? 'frames' : ingredientsRadio?.checked ? 'ingredients' : null,
+        aspectRatio: detectedAspect,
         model: cleanModel,
-        resolution: res4K?.checked ? '4K' : res1K?.checked ? '1K' : null,
+        resolution: detectedResolution,
         reasoning: reasonHigh?.checked ? 'high' : reasonMed?.checked ? 'medium' : reasonLow?.checked ? 'low' : null,
         count: x4?.checked ? 4 : x3?.checked ? 3 : x2?.checked ? 2 : x1?.checked ? 1 : null,
       },

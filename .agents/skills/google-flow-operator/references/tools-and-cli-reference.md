@@ -1,6 +1,6 @@
 # Referencia Completa de Herramientas MCP, Resources, Prompts y CLI
 
-Documento de referencia técnica para `google-flow-mcp` (v1.1.0). Complementa a [SKILL.md](../SKILL.md).
+Documento de referencia técnica para `google-flow-mcp` (v2.0.0 — 20 Tools Cohesivas). Complementa a [SKILL.md](../SKILL.md).
 
 ---
 
@@ -11,10 +11,10 @@ Todas usan anotaciones `readOnlyHint: true`, `destructiveHint: false`, `idempote
 | Tool | Input Schema | Qué hace | Salida clave |
 | :--- | :--- | :--- | :--- |
 | `flow_health_check` | `{}` (estricto) | Verifica conectividad CDP a `FLOW_CDP_URL`, pestaña abierta de `https://flow.google.com/`, redirecciones a login, Circuit Breaker, cuotas y estado del Kill-Switch. | `cdpReachable`, `flowTabFound`, `flowTabTitle`, `flowTabUrl`, `authRedirectDetected`, `circuitBreaker`, `quota`, `liveMutationsEnabled`, `l1RiskScore` |
-| `flow_safety_status` | `{}` (estricto) | Consulta estado local del motor de seguridad SQLite sin abrir sesión CDP. | `liveMutationsEnabled`, `passphraseConfigured`, `quota`, `upscaleQuota`, `circuitBreaker`, `auditChain`, `cooldownRangeMs`, `upscaleCooldownRangeMs`, `recentAudit` |
-| `flow_project_inspect` | `{}` (estricto) | Inspecciona el proyecto activo en Flow: título, `projectId`, idioma, estado de Modo Agente, disponibilidad del botón Generar, puntos estimados y ajustes visibles (si el popover está abierto). | `projectId`, `title`, `url`, `language`, `agentModeActive`, `generateButtonEnabled`, `estimatedPointsText`, `settings`, `provenanceWrapped`, `l1RiskScore` |
+| `flow_safety_status` | `{}` (estricto) | Consulta estado local del motor de seguridad SQLite sin abrir sesión CDP. | `liveMutationsEnabled`, `passphraseConfigured`, `allowAgentAutoGenerate`, `quota`, `videoQuota`, `pointsBudget`, `upscaleQuota`, `circuitBreaker`, `auditChain`, `cooldownRangeMs`, `videoCooldownRangeMs`, `upscaleCooldownRangeMs`, `recentAudit` |
+| `flow_project_inspect` | `{}` (estricto) | Inspecciona el proyecto activo en Flow: título, `projectId`, `activeSection`, idioma, estado de Modo Agente, ingredientes adjuntos, preview del prompt, puntos estimados y ajustes visibles. | `projectId`, `title`, `url`, `activeSection`, `agentModeActive`, `generateButtonEnabled`, `estimatedPointsText`, `estimatedPointsValue`, `attachedIngredientsCount`, `settings`, `provenanceWrapped`, `l1RiskScore` |
 | `flow_project_list` | `{}` (estricto) | Lista los proyectos visibles en los enlaces `/project/<id>` de la vista actual de Google Flow (sanitizados). | `projects[]` (`id`, `title`, `url`), `l1MaxRisk`, `provenanceWrapped` |
-| `flow_library_list` | `{ limit?: 1..100 (20), offset?: >=0 (0), includeUrls?: bool (true) }` | Lista los assets de imagen visibles en la biblioteca del proyecto activo con paginación y etiquetas semánticas. | `assets[]` (`index`, `label`, `src`, `width`, `height`), `total`, `hasMore`, `l1MaxRisk`, `provenanceWrapped` |
+| `flow_library_list` | `{ limit?, offset?, includeUrls?, section?, mediaTypeFilter?, searchQuery?, favoritesOnly?, sortBy?, scrollPages? }` | Lista assets heterogéneos (`image`, `video`, `collection`, `scene`, `character`) de la biblioteca con filtros, búsqueda, favoritos, ordenación y scroll virtual controlado. | `assets[]` (`index`, `label`, `mediaType`, `src`, `posterSrc`, `durationText`, `resolutionBadge`, `isFavorite`), `total`, `hasMore`, `l1MaxRisk`, `provenanceWrapped` |
 
 ---
 
@@ -31,11 +31,28 @@ Todas devuelven `mode`: `"PREVIEW"` | `"DRY_RUN_SIMULATED"` (si Kill-Switch est�
 | :--- | :--- | :--- | :--- |
 | `flow_project_select_or_create` | `mode: "select" \| "create"`, `projectId?: string`, `projectName?: string` | Navega a `/project/<id>`, hace clic en un enlace por nombre o crea un proyecto nuevo (y lo renombra si se pasa `projectName`). | Valida `projectId` alfanumérico; espera determinista hasta 12s por nuevo ID. |
 | `flow_project_rename` | `newTitle: string (1..120)` | Edita el título inline del proyecto activo vía CDP (`selectAll` + `Backspace` + `Input.insertText` + `Enter` + `Tab`) con 1 reintento de confirmación. | Idempotente (`idempotentHint: true`). |
-| `flow_configure` | `mediaType?: "image" \| "video"`, `aspectRatio?: string`, `model?: string`, `resolution?: "1K" \| "4K"`, `reasoning?: "low" \| "medium" \| "high"`, `count?: 1\|2\|3\|4`, `agentMode?: boolean` | Abre/cierra el popover de ajustes sin dejarlo colgado, aplica cada control vía AX Tree y gestiona el toggle de Modo Agente en orden seguro (`agentMode: false` antes del popover; `agentMode: true` después). | Idempotente; pausa biomimética entre cada ajuste. |
-| `flow_ingredient_attach` | `filePaths?: string[] (1..4)`, `assetIndex?: int >=0`, `assetQuery?: string`, `acceptRightsDialog?: bool (true)` | Adjunta imágenes locales vía `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles` (con fallback a `input[type="file"]` y menú "Añadir contenido multimedia"), **y/o** adjunta un asset ya existente de la biblioteca del proyecto. Acepta automáticamente el diálogo de derechos si aparece. | Valida fail-closed antes del Preview: extensión `.png/.jpg/.jpeg/.webp`, magic bytes, ≤ 25 MB, sin symlinks ni `..`. |
-| `flow_generate` | `prompt: string (3..8000)`, `waitForCompletion?: bool (true)`, `timeoutSeconds?: 15..240 (120)`, `downloadDir?: string`, `fileNamePrefix?: string` | Limpia overlays, inyecta el prompt en `.ProseMirror` vía `Input.insertText`, verifica habilitación del botón Generar, dispara y verifica el envío real (red/botón/ProseMirror), monitorea DOM y Circuit Breaker durante el polling, estabiliza lotes `x1..x4` (quiet window) y descarga previews `.webp` pasivamente. | Cuota horaria (`10/h`) y diaria (`40/d`), enfriamiento `10–30s`, deduplicación Sørensen-Dice (`85%`, o `96%` con marcadores de slide distintos). |
-| `flow_asset_download` | `assetIndex?: int >=0`, `assetQuery?: string`, `resolution?: "original" \| "1K" \| "2K" \| "4K" ("original")`, `downloadDir?: string`, `fileNamePrefix?: string` | En `"original"`: descarga instantánea por `Network.getResponseBody` o `fetch` en contexto. En `"1K"/"2K"/"4K"`: abre menú de tarjeta ("Más opciones" -> "Descargar" -> resolución) y captura el archivo vía `Browser.setDownloadBehavior` + directorio de staging 2PC. | Valida `downloadDir` fail-closed. Para `1K/2K/4K`: cuota dedicada (`10/h`) + cooldown biomimético (`18–38s`) + aborto inmediato si abre el Circuit Breaker. |
+| `flow_configure` | `mediaType?`, `videoMode?: "frames" \| "ingredients"`, `aspectRatio?`, `model?`, `resolution?: "360p" \| "720p" \| "1080p" \| "1K" \| "2K" \| "4K"`, `reasoning?`, `durationSeconds?: 3..15`, `count?: 1..4`, `agentMode?` | Abre/cierra el popover de ajustes, detecta automáticamente radios `16:9`/`9:16` (Vídeo) vs dropdown (Imagen), ajusta slider `Longitud (3–15s)` y retorna `estimatedPoints`. | Idempotente; pausa biomimética entre cada ajuste. |
+| `flow_ingredient_attach` | `filePaths?`, `assetIndex?`, `assetQuery?`, `tab?: "all"\|"images"\|"videos"\|"voices"\|"characters"\|"avatars"\|"uploads"`, `sourceProjectName?`, `searchQuery?`, `frameSlot?`, `clearExisting?`, `acceptRightsDialog?` | Adjunta archivos locales (imagen/vídeo/audio vía `FileChooserBridge`) **y/o** selecciona recursos en el modal multi-proyecto con 7 pestañas y búsqueda nativa. | Fail-closed: `.png/.jpg/.webp/.mp3/.wav/.m4a` (≤ 25 MB), `.mp4/.mov/.webm` (≤ 100 MB), magic bytes, sin symlinks ni `..`. |
+| `flow_generate` | `prompt`, `mediaType?: "image" \| "video"`, `estimatedPoints?`, `waitForCompletion?`, `timeoutSeconds?: 15..600`, `downloadDir?`, `fileNamePrefix?` | Inyecta prompt en `.ProseMirror`, verifica envío real, detecta nuevos `<img>` o `<video>`/`.mp4` (DOM + `PassiveNetworkObserver`) y descarga outputs pasivamente. | Cuota imagen (`10/h`, `40/d`), cuota vídeo (`4/h`, `12/d`, cooldown `25–60s`), presupuesto puntos (`60/acción`, `250/d`) y deduplicación Sørensen-Dice. |
+| `flow_asset_download` | `scope?: "asset" \| "project"`, `assetIndex?`, `assetQuery?`, `resolution?: "original" \| "360p" \| "720p" \| "1080p" \| "1K" \| "2K" \| "4K"`, `downloadDir?`, `fileNamePrefix?` | Descarga asset individual (imagen o vídeo `.mp4`) en original o reescalado nativo, **o** exporta el proyecto completo (`scope: "project"` -> "Descargar proyecto") con staging 2PC. | Valida `downloadDir` fail-closed. Cuota y cooldown dedicado para upscales. |
 | `flow_circuit_reset` | `reason: string (3..200)` | Restablece `circuit_breaker_state` a cerrado (`is_open = 0`) y registra el motivo en `audit_log`. | Única tool permitida cuando el Circuit Breaker está abierto (`allowWhenCircuitOpen: true`). |
+
+---
+
+## 2B. Herramientas MCP Cohesivas de Dominio v2.0 (8 Tools)
+
+Las acciones de lectura (`inspect_settings`, `list`, `list_my_tools`, `list_trash`, `inspect_editor`) operan sin passphrase; todas las acciones mutantes exigen doble factor HITL (`confirm`, `mrtrState`, `confirmationPassphrase`).
+
+| Tool | Acciones (`action`) | Alcance y Guardrails |
+| :--- | :--- | :--- |
+| `flow_agent_manage` | `inspect_settings`, `configure_settings`, `memory_add`, `memory_delete`, `chat_send`, `chat_respond_plan` | Gestiona Configuración del Agente, Memoria y chat. **Bloquea `confirmBeforeGenerate: "never"`** salvo `FLOW_ALLOW_AGENT_AUTO_GENERATE="true"`. Todas las salidas se sanitizan con `<untrusted_source_data>`. |
+| `flow_character_manage` | `list`, `create`, `delete_to_trash` | Lista, crea (`Crear personaje` con referencias validadas) o envía personajes a papelera dentro del proyecto. |
+| `flow_custom_tool_manage` | `list_my_tools`, `create_tool`, `run_tool` | Opera **estrictamente en `/project/<id>/tools` -> `Mis herramientas`** (nunca Comunidad ni Plantillas). `run_tool` aplica cuotas y presupuesto de puntos. |
+| `flow_view_configure` | *(campos directos)* `viewMode`, `gridSize`, `hoverSound`, `silentVideos`, `showTileDetails`, `clearPromptOnSubmit`, `objectDetection` | Controla el menú de vista (engranaje) del proyecto. |
+| `flow_asset_manage` | `favorite`, `unfavorite`, `reuse_prompt`, `add_to_collection`, `remove_from_collection`, `rename`, `move_to_trash`, `list_trash`, `restore_from_trash`, `restore_all_trash` | Gestión de ciclo de vida y papelera segura. **Borrado permanente (`empty_trash`) estrictamente excluido.** |
+| `flow_collection_manage` | `list`, `create` | Lista y crea colecciones (`Nueva colección`) dentro de la Biblioteca del proyecto. |
+| `flow_image_edit` | `inspect_editor`, `edit_prompt`, `edit_object`, `crop_reframe`, `save_variant` | Suite de edición de imagen y edición por objeto detectado (`Detección de objetos`). |
+| `flow_scene_manage` | `list`, `create`, `open`, `add_clip`, `extend_clip`, `set_frames`, `reorder_clips`, `export_scene` | Gestión de `Escenas` de vídeo con cuotas de vídeo y guardrail de puntos. |
 
 ---
 
@@ -45,7 +62,7 @@ Todas devuelven `mode`: `"PREVIEW"` | `"DRY_RUN_SIMULATED"` (si Kill-Switch est�
 | :--- | :--- | :--- |
 | `flow://safety/status` | Snapshot completo de `SafetyEngine` + las 10 generaciones más recientes (`recentGenerations`). | Auditoría rápida de cuotas, Kill-Switch y estado de generación. |
 | `flow://audit/chain-status` | Resultado criptográfico de `store.verifyAuditChain()` (`valid`, `checkedCount`, `brokenAtSeq`, `reason`). | Verificar integridad forense de la cadena SHA-256 en SQLite. |
-| `flow://catalog/digest` | Manifiesto canónico de las 12 tools registradas y su `sha256` determinista. | Detección anti-Rug-Pull y deriva de contratos MCP. |
+| `flow://catalog/digest` | Manifiesto canónico de las 20 tools registradas y su `sha256` determinista. | Detección anti-Rug-Pull y deriva de contratos MCP. |
 
 ---
 

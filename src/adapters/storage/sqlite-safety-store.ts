@@ -45,6 +45,8 @@ export interface GenerationRecordInput {
   promptHash: string;
   promptNorm: string;
   configJson: string;
+  mediaType?: 'image' | 'video';
+  pointsCost?: number;
   status?: 'dispatched' | 'completed' | 'failed';
 }
 
@@ -125,10 +127,16 @@ export class SqliteSafetyStore {
         ON upscale_history(created_at);
     `);
 
-    // Idempotent migration for existing SQLite databases created before `status` column existed
+    // Idempotent migration for existing SQLite databases created before `status`, `media_type`, `points_cost` existed
     const columns = this.db.prepare('PRAGMA table_info(generation_history)').all() as Array<{ name: string }>;
     if (!columns.some((c) => c.name === 'status')) {
       this.db.exec(`ALTER TABLE generation_history ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';`);
+    }
+    if (!columns.some((c) => c.name === 'media_type')) {
+      this.db.exec(`ALTER TABLE generation_history ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image';`);
+    }
+    if (!columns.some((c) => c.name === 'points_cost')) {
+      this.db.exec(`ALTER TABLE generation_history ADD COLUMN points_cost INTEGER NOT NULL DEFAULT 0;`);
     }
 
     // Idempotent migration for audit_log Hash Chain columns
@@ -212,11 +220,13 @@ export class SqliteSafetyStore {
   public recordGeneration(input: GenerationRecordInput, nowMs = Date.now()): string {
     const id = randomUUID();
     const status = input.status ?? 'completed';
+    const mediaType = input.mediaType ?? 'image';
+    const pointsCost = Math.max(0, Math.round(input.pointsCost ?? 0));
     const stmt = this.db.prepare(`
-      INSERT INTO generation_history (id, project_id, prompt_hash, prompt_norm, config_json, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO generation_history (id, project_id, prompt_hash, prompt_norm, config_json, media_type, points_cost, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(id, input.projectId, input.promptHash, input.promptNorm, input.configJson, status, nowMs);
+    stmt.run(id, input.projectId, input.promptHash, input.promptNorm, input.configJson, mediaType, pointsCost, status, nowMs);
     return id;
   }
 
@@ -246,6 +256,27 @@ export class SqliteSafetyStore {
       .prepare('SELECT MAX(created_at) as last_at FROM generation_history')
       .get() as { last_at: number | null } | undefined;
     return row?.last_at ?? null;
+  }
+
+  public countGenerationsByMediaSince(mediaType: 'image' | 'video', sinceMs: number): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM generation_history WHERE media_type = ? AND created_at >= ?')
+      .get(mediaType, sinceMs) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public getLastGenerationByMediaAt(mediaType: 'image' | 'video'): number | null {
+    const row = this.db
+      .prepare('SELECT MAX(created_at) as last_at FROM generation_history WHERE media_type = ?')
+      .get(mediaType) as { last_at: number | null } | undefined;
+    return row?.last_at ?? null;
+  }
+
+  public sumPointsSpentSince(sinceMs: number): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(SUM(points_cost), 0) as total FROM generation_history WHERE created_at >= ?')
+      .get(sinceMs) as { total: number } | undefined;
+    return Number(row?.total ?? 0);
   }
 
   public recordUpscale(

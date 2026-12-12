@@ -267,7 +267,7 @@ describe('Recursive Chaos & Enterprise Conformance Suite (All 12 Tools + Resourc
 
   it('Gate 1 & 2: validates full MCP catalog conformance (<128 tools, strict schemas, outputSchema, annotations, Resources, Prompts)', async () => {
     const toolsList = await client.listTools();
-    expect(toolsList.tools.length).toBe(12);
+    expect(toolsList.tools.length).toBe(20);
     expect(toolsList.tools.length).toBeLessThan(128);
 
     const nameRegex = /^[a-zA-Z0-9_.-]{1,128}$/;
@@ -326,6 +326,14 @@ describe('Recursive Chaos & Enterprise Conformance Suite (All 12 Tools + Resourc
       flow_generate: { prompt: 'Minimalist glass sculpture 4K' },
       flow_asset_download: { assetIndex: 0, resolution: 'original' },
       flow_circuit_reset: { reason: 'Operator resolved captcha' },
+      flow_agent_manage: { action: 'inspect_settings' },
+      flow_character_manage: { action: 'list' },
+      flow_custom_tool_manage: { action: 'list_my_tools' },
+      flow_view_configure: { viewMode: 'grid' },
+      flow_asset_manage: { action: 'list_trash' },
+      flow_collection_manage: { action: 'list' },
+      flow_image_edit: { action: 'inspect_editor' },
+      flow_scene_manage: { action: 'list' },
     };
 
     for (const toolName of TOOL_CATALOG_NAMES) {

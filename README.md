@@ -1,6 +1,6 @@
 # `google-flow-mcp`
 
-Servidor MCP independiente (**TypeScript + CDP Puro `ws` + `node:sqlite` nativo**) para automatizar de forma segura, sigilosa y auditable **Google Flow (`https://flow.google.com/`)** sobre tu navegador autenticado en el puerto `9222`.
+Servidor MCP independiente (**v2.0.0 — 20 Tools Cohesivas — TypeScript + CDP Puro `ws` + `node:sqlite` nativo**) para automatizar de forma segura, sigilosa y auditable **Google Flow (`https://flow.google.com/`)** dentro de proyectos (Imágenes, Vídeos Omni/Veo, Agente de Flow y Memoria, Personajes, Mis Herramientas, Biblioteca/Colecciones/Vista, Edición de Imagen y Escenas) sobre tu navegador autenticado en el puerto `9222`.
 
 ## Características Principales
 - **Zero-Injection Pure CDP**: Cero Playwright/Puppeteer, cero scripts inyectados en la página. Política estricta `Detach-Only` (jamás invoca `Browser.close` ni toca pestañas ajenas).
